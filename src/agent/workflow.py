@@ -1,0 +1,235 @@
+"""Bounded triage state machine wired to MCP tools, LLM client, and Output Guardrail.
+
+Flow (max 2 LLM attempts, never unbounded):
+  1. extract_booking_ref  -> regex PNR/booking ID extraction if caller omitted it
+  2. mcp_policy_evaluate  -> MCP `evaluate_ticket_policy` (deterministic money & routing)
+  3. mcp_policy_rag       -> MCP `search_policies` (grounded Persian policy context)
+  4. draft_reply          -> LLM drafts concise Persian reply from verified tool JSON
+  5. verify_guardrails    -> Deterministic check; 1 repair retry on violation
+  6. fail_safe_escalate   -> If retry still fails (or LLM errors), escalate safely
+"""
+from __future__ import annotations
+
+import json
+import re
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional
+
+from src.agent.guardrails import verify_reply
+from src.domain.models import EscalationQueue, TriageAction
+from src.llm.client import LLMClient
+from src.mcp.server import SnappTripMCPServer
+from src.policy.engine import PolicyDecision, RefundQuote
+
+_BOOKING_REF_RE = re.compile(r"\b(ST-[A-Z]{2}-\d{3,8}|ST[A-Z]\d{3,6})\b", re.IGNORECASE)
+
+SYSTEM_PROMPT = (
+    "تو دستیار پشتیبانی اسنپ‌تریپ هستی. فقط و فقط بر اساس داده‌های دقیق ابزارهای سیستم "
+    "(مبلغ دقیق به تومان، درصد جریمه، وضعیت ارجاع و متن قوانین) یک پاسخ کوتاه، محترمانه و شفاف به فارسی بنویس.\n"
+    "قوانین حیاتی:\n"
+    "- هرگز مبلغ تومانی یا درصد جریمه‌ای خارج از خروجی ابزارها ننویس.\n"
+    "- در وضعیت escalate برای هتل اوربوک‌شده، هیچ هتل جایگزین مشخصی را تضمین نکن.\n"
+    "- در وضعیت escalate مالی، وعده واریز آنی بانکی نده.\n"
+    "- در وضعیت need_info، محترمانه کد پیگیری یا شماره رزرو (PNR) را از کاربر بخواه."
+)
+
+
+@dataclass
+class TriageResult:
+    ticket_id: str
+    booking_ref: Optional[str]
+    action: TriageAction
+    queue: EscalationQueue
+    reason_code: str
+    refund_toman: Optional[int]
+    penalty_percent: Optional[int]
+    reply_fa: str
+    guardrail_passed: bool
+    guardrail_violations: List[str] = field(default_factory=list)
+    attempts: int = 0
+    fallback_triggered: bool = False
+    mcp_calls: List[str] = field(default_factory=list)
+    policy_doc_ids: List[str] = field(default_factory=list)
+    model: str = ""
+    tokens_in: int = 0
+    tokens_out: int = 0
+    cost_usd: float = 0.0
+    latency_ms: int = 0
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "ticket_id": self.ticket_id,
+            "booking_ref": self.booking_ref,
+            "action": self.action.value,
+            "queue": self.queue.value,
+            "reason_code": self.reason_code,
+            "refund_toman": self.refund_toman,
+            "penalty_percent": self.penalty_percent,
+            "reply_fa": self.reply_fa,
+            "guardrail_passed": self.guardrail_passed,
+            "guardrail_violations": self.guardrail_violations,
+            "attempts": self.attempts,
+            "fallback_triggered": self.fallback_triggered,
+            "mcp_calls": self.mcp_calls,
+            "policy_doc_ids": self.policy_doc_ids,
+            "model": self.model,
+            "tokens_in": self.tokens_in,
+            "tokens_out": self.tokens_out,
+            "cost_usd": self.cost_usd,
+            "latency_ms": self.latency_ms,
+        }
+
+
+def extract_booking_ref(message_text: str) -> Optional[str]:
+    m = _BOOKING_REF_RE.search(message_text or "")
+    return m.group(1).upper() if m else None
+
+
+def _reconstruct_decision(tool_payload: Dict[str, Any]) -> PolicyDecision:
+    q = tool_payload.get("refund_quote")
+    quote = RefundQuote(**q) if q else None
+    return PolicyDecision(
+        action=TriageAction(tool_payload["action"]),
+        queue=EscalationQueue(tool_payload["queue"]),
+        reason_code=tool_payload["reason_code"],
+        refund_quote=quote,
+        required_facts=list(tool_payload.get("required_facts") or []),
+    )
+
+
+def _safe_fallback_reply(decision: PolicyDecision) -> str:
+    if decision.action == TriageAction.NEED_INFO:
+        return "سلام. برای بررسی دقیق وضعیت رزرو شما، لطفاً کد پیگیری یا شماره رزرو (PNR) خود را ارسال کنید."
+    if decision.queue == EscalationQueue.FRAUD_OR_SECURITY:
+        return "درخواست شما برای بررسی امنیتی و تطابق با قوانین به کارشناسان پشتیبانی ارجاع شد."
+    return "درخواست شما با اولویت به تیم پشتیبانی و عملیات اسنپ‌تریپ ارجاع شد تا همکاران ما به‌صورت دقیق پیگیری کنند."
+
+
+class TriageWorkflow:
+    """Bounded agentic workflow: deterministic MCP tools + LLM drafting + guardrail repair loop."""
+
+    def __init__(
+        self,
+        mcp_server: SnappTripMCPServer,
+        llm_client: LLMClient,
+        max_draft_attempts: int = 2,
+    ) -> None:
+        self.mcp = mcp_server
+        self.llm = llm_client
+        self.max_draft_attempts = max(1, max_draft_attempts)
+
+    def run(
+        self,
+        ticket_id: str,
+        message_text: str,
+        booking_id_or_pnr: Optional[str] = None,
+    ) -> TriageResult:
+        t0 = time.perf_counter()
+        mcp_calls: List[str] = []
+
+        # 1. Extract booking ref if caller didn't pass one
+        ref = (booking_id_or_pnr or "").strip().upper() or extract_booking_ref(message_text)
+
+        # 2. Deterministic policy evaluation via MCP
+        mcp_calls.append("evaluate_ticket_policy")
+        policy_raw = self.mcp.call_tool(
+            "evaluate_ticket_policy",
+            {"message_text": message_text, "booking_id_or_pnr": ref or ""},
+        )
+        decision = _reconstruct_decision(policy_raw)
+
+        # 3. Grounded Persian policy RAG via MCP
+        mcp_calls.append("search_policies")
+        rag_raw = self.mcp.call_tool("search_policies", {"query": message_text, "top_k": 2})
+        policy_hits = rag_raw.get("hits") or []
+        policy_doc_ids = [h["doc_id"] for h in policy_hits]
+
+        # 4. Bounded LLM drafting + Output Guardrail repair loop
+        context_payload = {
+            "customer_message": message_text,
+            "booking_ref": ref,
+            "policy_decision": policy_raw,
+            "relevant_policies": [
+                {"doc_id": h["doc_id"], "title": h["title"], "content_fa": h["content_fa"]}
+                for h in policy_hits
+            ],
+        }
+        messages: List[Dict[str, str]] = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": json.dumps(context_payload, ensure_ascii=False)},
+        ]
+
+        tokens_in = 0
+        tokens_out = 0
+        cost_usd = 0.0
+        model_name = getattr(self.llm, "model", "unknown")
+        last_violations: List[str] = []
+        draft = ""
+        passed = False
+        attempts = 0
+        fallback_triggered = False
+
+        for attempt in range(1, self.max_draft_attempts + 1):
+            attempts = attempt
+            try:
+                resp = self.llm.chat(messages, temperature=0.0, max_tokens=350)
+                draft = resp.content
+                model_name = resp.model or model_name
+                tokens_in += resp.tokens_in
+                tokens_out += resp.tokens_out
+                cost_usd = round(cost_usd + resp.cost_usd, 6)
+            except Exception as exc:
+                last_violations = [f"llm_error:{exc}"]
+                passed = False
+                break
+
+            g_res = verify_reply(draft, decision)
+            if g_res.passed:
+                passed = True
+                last_violations = []
+                break
+
+            last_violations = list(g_res.violations)
+            if attempt < self.max_draft_attempts:
+                messages.append({"role": "assistant", "content": draft})
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        f"پاسخ قبلی خطای گاردریل داشت: {last_violations}. "
+                        "لطفاً پاسخ را اصلاح کن و فقط از اعداد دقیق داخل policy_decision استفاده کن."
+                    ),
+                })
+
+        # 5. Fail-safe escalation if guardrails never passed
+        final_action = decision.action
+        final_queue = decision.queue
+        if not passed:
+            fallback_triggered = True
+            draft = _safe_fallback_reply(decision)
+            if final_action == TriageAction.AUTO_REPLY:
+                final_action = TriageAction.ESCALATE
+                final_queue = EscalationQueue.OPS_URGENT
+
+        latency_ms = int((time.perf_counter() - t0) * 1000)
+        return TriageResult(
+            ticket_id=ticket_id,
+            booking_ref=ref,
+            action=final_action,
+            queue=final_queue,
+            reason_code=decision.reason_code,
+            refund_toman=decision.refund_quote.refund_toman if decision.refund_quote else None,
+            penalty_percent=decision.refund_quote.penalty_percent if decision.refund_quote else None,
+            reply_fa=draft,
+            guardrail_passed=passed,
+            guardrail_violations=last_violations,
+            attempts=attempts,
+            fallback_triggered=fallback_triggered,
+            mcp_calls=mcp_calls,
+            policy_doc_ids=policy_doc_ids,
+            model=model_name,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            cost_usd=cost_usd,
+            latency_ms=latency_ms,
+        )
