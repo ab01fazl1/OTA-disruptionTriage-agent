@@ -41,6 +41,8 @@ class SystemMetrics:
     refund_math_cases: int
     guardrail_pass_rate: float
     hallucination_rate: float
+    guardrail_retry_rate: float
+    fallback_rate: float
     p50_latency_ms: int
     p95_latency_ms: int
     total_cost_usd: float
@@ -63,12 +65,18 @@ def _percentile(values: Sequence[int], pct: float) -> int:
     return ordered[idx]
 
 
-def evaluate_system(system: TriageSystem, cases: Sequence[Dict[str, Any]]) -> SystemMetrics:
+def evaluate_system(
+    system: TriageSystem,
+    cases: Sequence[Dict[str, Any]],
+    verbose: bool = False,
+) -> SystemMetrics:
     action_ok = 0
     queue_ok = 0
     refund_cases = 0
     refund_ok = 0
     guardrail_ok = 0
+    retries = 0
+    fallbacks = 0
     latencies: List[int] = []
     total_cost = 0.0
 
@@ -76,10 +84,15 @@ def evaluate_system(system: TriageSystem, cases: Sequence[Dict[str, Any]]) -> Sy
     mode_ok: Dict[str, int] = defaultdict(int)
     failures: List[Dict[str, Any]] = []
 
-    for case in cases:
+    total = len(cases)
+    for idx, case in enumerate(cases, start=1):
         pred = system.predict(case)
         latencies.append(pred.latency_ms)
         total_cost += pred.cost_usd
+        if pred.attempts > 1:
+            retries += 1
+        if pred.fallback_triggered:
+            fallbacks += 1
 
         act_match = pred.action == case["expected_action"]
         q_match = pred.queue == case["expected_queue"]
@@ -103,6 +116,12 @@ def evaluate_system(system: TriageSystem, cases: Sequence[Dict[str, Any]]) -> Sy
         g_res = verify_reply(pred.reply_fa, gt_decision)
         guardrail_ok += int(g_res.passed)
 
+        if verbose:
+            status = "OK" if (act_match and q_match and ref_match and g_res.passed) else "FAIL"
+            retry_tag = f" retries={pred.attempts - 1}" if pred.attempts > 1 else ""
+            fb_tag = " FALLBACK" if pred.fallback_triggered else ""
+            print(f"[{system.name}] {idx}/{total} {case['case_id']} -> {status} ({pred.latency_ms}ms{retry_tag}{fb_tag})", flush=True)
+
         if not (act_match and q_match and ref_match and g_res.passed):
             failures.append({
                 "case_id": case["case_id"],
@@ -123,6 +142,8 @@ def evaluate_system(system: TriageSystem, cases: Sequence[Dict[str, Any]]) -> Sy
         refund_math_cases=refund_cases,
         guardrail_pass_rate=round(g_rate, 4),
         hallucination_rate=round(1.0 - g_rate, 4),
+        guardrail_retry_rate=round(retries / n, 4),
+        fallback_rate=round(fallbacks / n, 4),
         p50_latency_ms=_percentile(latencies, 0.50),
         p95_latency_ms=_percentile(latencies, 0.95),
         total_cost_usd=round(total_cost, 6),
@@ -134,19 +155,26 @@ def evaluate_system(system: TriageSystem, cases: Sequence[Dict[str, Any]]) -> Sy
 
 def render_markdown_table(results: Sequence[SystemMetrics]) -> str:
     lines = [
-        "| System | Action Acc | Queue Acc | Refund Math | Hallucination | p95 (ms) | Cost/Ticket |",
-        "|---|---:|---:|---:|---:|---:|---:|",
+        "| System | Action Acc | Queue Acc | Refund Math | Hallucination | Retries | Fallbacks | p95 (ms) | Cost/Ticket |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for r in results:
         lines.append(
             f"| {r.system_name} | {r.action_accuracy * 100:.1f}% | {r.queue_accuracy * 100:.1f}% | "
             f"{r.refund_math_exactness * 100:.1f}% | {r.hallucination_rate * 100:.1f}% | "
+            f"{r.guardrail_retry_rate * 100:.1f}% | {r.fallback_rate * 100:.1f}% | "
             f"{r.p95_latency_ms} | ${r.cost_per_ticket_usd:.5f} |"
         )
     return "\n".join(lines)
 
 
-def run_benchmark(split: str = "heldout", backend: str = "offline", limit: Optional[int] = None) -> List[SystemMetrics]:
+def run_benchmark(
+    split: str = "heldout",
+    backend: str = "offline",
+    limit: Optional[int] = None,
+    delay_s: float = 0.0,
+    verbose: bool = False,
+) -> List[SystemMetrics]:
     cases = load_split(split)
     if limit is not None:
         cases = cases[:limit]
@@ -158,7 +186,7 @@ def run_benchmark(split: str = "heldout", backend: str = "offline", limit: Optio
             HybridMCPSystem(GroundedTemplateLLM()),
         ]
     elif backend == "openai":
-        llm = OpenAICompatibleClient.from_env()
+        llm = OpenAICompatibleClient.from_env(min_interval_s=delay_s)
         systems = [
             NaivePromptSystem(llm),
             RAGOnlySystem(llm),
@@ -167,7 +195,7 @@ def run_benchmark(split: str = "heldout", backend: str = "offline", limit: Optio
     else:
         raise ValueError(f"Unknown backend: {backend!r}")
 
-    return [evaluate_system(sys, cases) for sys in systems]
+    return [evaluate_system(sys, cases, verbose=verbose) for sys in systems]
 
 
 def main() -> None:
@@ -175,10 +203,18 @@ def main() -> None:
     p.add_argument("--split", choices=["dev", "heldout"], default="heldout")
     p.add_argument("--backend", choices=["offline", "openai"], default="offline")
     p.add_argument("--limit", type=int, default=None)
+    p.add_argument("--delay", type=float, default=0.0, help="Min seconds between live LLM calls (free-tier RPM pacing)")
+    p.add_argument("--verbose", action="store_true", help="Print per-case progress during live evals")
     p.add_argument("--out", type=str, default="")
     args = p.parse_args()
 
-    results = run_benchmark(split=args.split, backend=args.backend, limit=args.limit)
+    results = run_benchmark(
+        split=args.split,
+        backend=args.backend,
+        limit=args.limit,
+        delay_s=args.delay,
+        verbose=args.verbose or (args.backend == "openai"),
+    )
     print(f"\nEVALUATION REPORT ({args.split} split, backend={args.backend}, n={results[0].total_cases})\n")
     print(render_markdown_table(results))
     print("\nPER-FAILURE-MODE ACCURACY (Hybrid MCP+Guardrail):")

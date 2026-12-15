@@ -34,6 +34,57 @@ class Phase4EvalHarnessTests(unittest.TestCase):
         self.assertIn("3_hybrid_mcp_guardrail", md)
         self.assertIn("Refund Math", md)
         self.assertIn("Hallucination", md)
+        self.assertIn("Retries", md)
+        self.assertIn("Fallbacks", md)
+
+    def test_guardrail_retry_and_fallback_rates_are_tracked(self) -> None:
+        from src.eval.baselines import HybridMCPSystem
+        from src.eval.runner import evaluate_system
+        from src.llm.client import ScriptedLLM
+
+        cases = load_split("heldout")[:2]
+        # Case 1 (FD-013, refund 2,400,000, penalty 0%): attempt 1 hallucinates -> attempt 2 repairs
+        # Case 2 (FD-014, refund 960,000, penalty 60%): both attempts hallucinate -> fail-safe fallback
+        scripted = ScriptedLLM([
+            "مبلغ 9,999,999 تومان برمی‌گردد.",
+            "با جریمه 0 درصد مبلغ 2,400,000 تومان قابل استرداد است.",
+            "مبلغ 5,000,000 تومان برمی‌گردد.",
+            "باز هم مبلغ 5,000,000 تومان برمی‌گردد.",
+        ])
+        metrics = evaluate_system(HybridMCPSystem(scripted), cases)
+        self.assertEqual(metrics.guardrail_retry_rate, 1.0)
+        self.assertEqual(metrics.fallback_rate, 0.5)
+
+    def test_client_pacing_and_retry_after_header(self) -> None:
+        import urllib.error
+        from email.message import Message
+        from src.llm.client import OpenAICompatibleClient
+
+        slept = []
+        now = [10.0]
+
+        def fake_clock() -> float:
+            return now[0]
+
+        def fake_sleep(s: float) -> None:
+            slept.append(s)
+            now[0] += s
+
+        client = OpenAICompatibleClient(
+            min_interval_s=4.0,
+            backoff_s=1.0,
+            sleep_fn=fake_sleep,
+            clock_fn=fake_clock,
+        )
+        client._pace()
+        now[0] += 1.5
+        client._pace()
+        self.assertEqual(slept, [2.5])
+
+        hdrs = Message()
+        hdrs["Retry-After"] = "7"
+        exc = urllib.error.HTTPError("http://x", 429, "Too Many Requests", hdrs, None)
+        self.assertEqual(client._retry_delay(exc, attempt=0), 7.0)
 
 
 if __name__ == "__main__":
