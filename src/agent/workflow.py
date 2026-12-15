@@ -1,18 +1,22 @@
-"""Bounded triage state machine wired to MCP tools, LLM client, and Output Guardrail.
+"""Bounded triage state machine wired to MCP tools, LLM client, Output Guardrail,
+TTL disruption/RAG cache, and Langfuse/JSONL telemetry.
 
 Flow (max 2 LLM attempts, never unbounded):
   1. extract_booking_ref  -> regex PNR/booking ID extraction if caller omitted it
-  2. mcp_policy_evaluate  -> MCP `evaluate_ticket_policy` (deterministic money & routing)
-  3. mcp_policy_rag       -> MCP `search_policies` (grounded Persian policy context)
+  2. mcp_policy_evaluate  -> cached or live MCP `evaluate_ticket_policy`
+  3. mcp_policy_rag       -> cached or live MCP `search_policies`
   4. draft_reply          -> LLM drafts concise Persian reply from verified tool JSON
   5. verify_guardrails    -> Deterministic check; 1 repair retry on violation
   6. fail_safe_escalate   -> If retry still fails (or LLM errors), escalate safely
+  7. record_telemetry     -> Emit structured TraceEvent (never breaks customer response)
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -20,7 +24,10 @@ from src.agent.guardrails import verify_reply
 from src.domain.models import EscalationQueue, TriageAction
 from src.llm.client import LLMClient
 from src.mcp.server import SnappTripMCPServer
+from src.ops.cache import TTLCache
+from src.ops.telemetry import TelemetrySink, TraceEvent
 from src.policy.engine import PolicyDecision, RefundQuote
+from src.rag.policy_store import normalize_persian
 
 _BOOKING_REF_RE = re.compile(r"\b(ST-[A-Z]{2}-\d{3,8}|ST[A-Z]\d{3,6})\b", re.IGNORECASE)
 
@@ -49,6 +56,8 @@ class TriageResult:
     guardrail_violations: List[str] = field(default_factory=list)
     attempts: int = 0
     fallback_triggered: bool = False
+    cache_hit: bool = False
+    trace_id: str = ""
     mcp_calls: List[str] = field(default_factory=list)
     policy_doc_ids: List[str] = field(default_factory=list)
     model: str = ""
@@ -71,6 +80,8 @@ class TriageResult:
             "guardrail_violations": self.guardrail_violations,
             "attempts": self.attempts,
             "fallback_triggered": self.fallback_triggered,
+            "cache_hit": self.cache_hit,
+            "trace_id": self.trace_id,
             "mcp_calls": self.mcp_calls,
             "policy_doc_ids": self.policy_doc_ids,
             "model": self.model,
@@ -106,18 +117,30 @@ def _safe_fallback_reply(decision: PolicyDecision) -> str:
     return "درخواست شما با اولویت به تیم پشتیبانی و عملیات اسنپ‌تریپ ارجاع شد تا همکاران ما به‌صورت دقیق پیگیری کنند."
 
 
+def _short_hash(text: str) -> str:
+    return hashlib.sha256(normalize_persian(text).encode("utf-8")).hexdigest()[:16]
+
+
 class TriageWorkflow:
-    """Bounded agentic workflow: deterministic MCP tools + LLM drafting + guardrail repair loop."""
+    """Bounded agentic workflow: deterministic MCP tools + cache + LLM + guardrail + telemetry."""
 
     def __init__(
         self,
         mcp_server: SnappTripMCPServer,
         llm_client: LLMClient,
         max_draft_attempts: int = 2,
+        cache: Optional[TTLCache] = None,
+        telemetry: Optional[TelemetrySink] = None,
+        policy_cache_ttl_s: float = 60.0,
+        rag_cache_ttl_s: float = 300.0,
     ) -> None:
         self.mcp = mcp_server
         self.llm = llm_client
         self.max_draft_attempts = max(1, max_draft_attempts)
+        self.cache = cache
+        self.telemetry = telemetry
+        self.policy_cache_ttl_s = policy_cache_ttl_s
+        self.rag_cache_ttl_s = rag_cache_ttl_s
 
     def run(
         self,
@@ -126,22 +149,38 @@ class TriageWorkflow:
         booking_id_or_pnr: Optional[str] = None,
     ) -> TriageResult:
         t0 = time.perf_counter()
+        trace_id = f"tr-{uuid.uuid4().hex[:12]}"
         mcp_calls: List[str] = []
+        cache_hit = False
 
         # 1. Extract booking ref if caller didn't pass one
         ref = (booking_id_or_pnr or "").strip().upper() or extract_booking_ref(message_text)
 
-        # 2. Deterministic policy evaluation via MCP
-        mcp_calls.append("evaluate_ticket_policy")
-        policy_raw = self.mcp.call_tool(
-            "evaluate_ticket_policy",
-            {"message_text": message_text, "booking_id_or_pnr": ref or ""},
-        )
+        # 2. Deterministic policy evaluation via MCP (with optional TTL cache)
+        pol_key = f"pol:{ref or 'NONE'}:{_short_hash(message_text)}"
+        policy_raw = self.cache.get(pol_key) if self.cache is not None else None
+        if policy_raw is not None:
+            cache_hit = True
+        else:
+            mcp_calls.append("evaluate_ticket_policy")
+            policy_raw = self.mcp.call_tool(
+                "evaluate_ticket_policy",
+                {"message_text": message_text, "booking_id_or_pnr": ref or ""},
+            )
+            if self.cache is not None:
+                self.cache.set(pol_key, policy_raw, ttl_s=self.policy_cache_ttl_s)
         decision = _reconstruct_decision(policy_raw)
 
-        # 3. Grounded Persian policy RAG via MCP
-        mcp_calls.append("search_policies")
-        rag_raw = self.mcp.call_tool("search_policies", {"query": message_text, "top_k": 2})
+        # 3. Grounded Persian policy RAG via MCP (with optional TTL cache)
+        rag_key = f"rag:{_short_hash(message_text)}"
+        rag_raw = self.cache.get(rag_key) if self.cache is not None else None
+        if rag_raw is not None:
+            cache_hit = True
+        else:
+            mcp_calls.append("search_policies")
+            rag_raw = self.mcp.call_tool("search_policies", {"query": message_text, "top_k": 2})
+            if self.cache is not None:
+                self.cache.set(rag_key, rag_raw, ttl_s=self.rag_cache_ttl_s)
         policy_hits = rag_raw.get("hits") or []
         policy_doc_ids = [h["doc_id"] for h in policy_hits]
 
@@ -212,7 +251,7 @@ class TriageWorkflow:
                 final_queue = EscalationQueue.OPS_URGENT
 
         latency_ms = int((time.perf_counter() - t0) * 1000)
-        return TriageResult(
+        result = TriageResult(
             ticket_id=ticket_id,
             booking_ref=ref,
             action=final_action,
@@ -225,6 +264,8 @@ class TriageWorkflow:
             guardrail_violations=last_violations,
             attempts=attempts,
             fallback_triggered=fallback_triggered,
+            cache_hit=cache_hit,
+            trace_id=trace_id,
             mcp_calls=mcp_calls,
             policy_doc_ids=policy_doc_ids,
             model=model_name,
@@ -233,3 +274,31 @@ class TriageWorkflow:
             cost_usd=cost_usd,
             latency_ms=latency_ms,
         )
+
+        # 6. Emit structured telemetry (isolated so observability never breaks customer traffic)
+        if self.telemetry is not None:
+            try:
+                self.telemetry.record(
+                    TraceEvent(
+                        trace_id=trace_id,
+                        ticket_id=ticket_id,
+                        action=result.action.value,
+                        queue=result.queue.value,
+                        reason_code=result.reason_code,
+                        guardrail_passed=result.guardrail_passed,
+                        guardrail_violations=result.guardrail_violations,
+                        fallback_triggered=result.fallback_triggered,
+                        attempts=result.attempts,
+                        cache_hit=result.cache_hit,
+                        mcp_calls=result.mcp_calls,
+                        model=result.model,
+                        tokens_in=result.tokens_in,
+                        tokens_out=result.tokens_out,
+                        cost_usd=result.cost_usd,
+                        latency_ms=result.latency_ms,
+                    )
+                )
+            except Exception:
+                pass
+
+        return result
