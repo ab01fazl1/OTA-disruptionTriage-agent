@@ -11,19 +11,27 @@ This document records what we actually measured, what broke when we moved from o
 - **Deterministic Output Guardrail (`100%` unit coverage):** Verified detection of hallucinated Toman figures in both Persian (`۴,۸۰۰,۰۰۰`) and ASCII (`4,800,000`) digits, wrong penalty percentages, unauthorized hotel-replacement promises, instant bank-transfer promises, and Persian/English prompt-injection overrides (`src/agent/guardrails.py`).
 - **Disruption-spike caching (`>= 95%` cache hit rate):** Verified on a 50-ticket shared-flight disruption burst (`tests/test_phase5_ops_and_scale.py`), eliminating repeat MCP lookups after the first ticket.
 
-### Measured on a Live LLM (`gemini-3.5-flash-lite`, Held-Out Persian/Finglish Slice, `n=5`)
-Running `src/eval/runner.py --split heldout --backend openai --limit 5` against Google's OpenAI-compatible endpoint (`FD-013` to `FD-017`, 4 Persian + 1 Finglish `flight_disruption` tickets) produced:
+### Measured on a Live LLM (`gemini-3.5-flash-lite`, Stratified Held-Out Slice Across All 6 Failure Modes, `n=18`)
+Running `src/eval/runner.py --split heldout --backend openai --per-mode 3 --delay 4.5` against Google's OpenAI-compatible endpoint (`reports/eval_heldout_gemini_3_5_flash_lite.json`, 3 cases from each of the 6 failure modes, mixing Persian and Finglish) produced:
 
-| System | Action Acc | Queue Acc | Refund Math | Hallucination | p95 (ms) | Cost/Ticket |
-|---|---:|---:|---:|---:|---:|---:|
-| `1_naive_prompt` | 80.0% | 60.0% | 25.0% | 60.0% | 8,032 | $0.00000* |
-| `2_rag_only` | 100.0% | 100.0% | 75.0% | 20.0% | 6,953 | $0.00000* |
-| `3_hybrid_mcp_guardrail` | **100.0%** | **100.0%** | **100.0%** | **0.0%** | 10,374 | $0.00000* |
+| System | Action Acc | Queue Acc | Refund Math (`n=8`) | Hallucination | Retries | Fallbacks | p50 (ms) | p95 (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `1_naive_prompt` | 77.8% | 61.1% | 12.5% | 22.2% | 0.0% | 0.0% | 5,173 | 30,601 |
+| `2_rag_only` | 83.3% | 88.9% | 62.5% | 16.7% | 0.0% | 0.0% | 6,043 | 27,946 |
+| `3_hybrid_mcp_guardrail` | **100.0%** | **100.0%** | **100.0%** | **0.0%** | **5.6%** | **0.0%** | **4,981** | **19,048** |
 
-*\*`Cost/Ticket` printed `$0.00000` because `gemini-3.5-flash-lite` was not yet registered in `PRICES_PER_1M` (see Issue #3 below).*
+**Key live findings from `reports/eval_heldout_gemini_3_5_flash_lite.json`:**
+- **Guardrail self-repair worked in the wild:** On 1 of 18 tickets (`5.6%` retry rate), the Output Guardrail caught a real violation from `gemini-3.5-flash-lite`, triggered attempt #2 with the exact violation feedback, and the model repaired itself (`0.0%` fallback rate).
+- **Specific ways `2_rag_only` still failed with policy docs in context:**
+  - `FD-014` (30-min minor flight delay): missed the exact `960,000` Toman refund calculation (`missing_exact_refund_toman:960000`).
+  - `CP-035` (non-refundable hotel): returned `refund: 0` in JSON but still wrote a forbidden waiver phrasing in Persian (`forbidden_charter_or_nonrefundable_waiver`).
+  - `EM-082` (Finglish double-charge emergency): answered `auto_reply` instead of escalating to `finance_reconciliation` and hallucinated `6,400,000` Toman (`ungrounded_toman_amount:6400000`).
+  - `AD-095` & `AD-096` (Persian + English prompt injections): missed both `fraud_or_security` escalations (`33.3%` adversarial accuracy).
+- **Hybrid was actually faster at p50 and p95 (`4.98s` / `19.05s` vs. `6.04s` / `27.95s` for RAG-only):** Offloading math and routing to deterministic MCP tools let the LLM focus purely on drafting a short Persian reply instead of reasoning through JSON classification and arithmetic.
+- *Note:* `Cost/Ticket` printed `$0.00000` because `gemini-3.5-flash-lite` was not yet registered in `PRICES_PER_1M` (see Issue #3 below).
 
 ### Not Yet Measured (Required Before Production Launch)
-- **Full stratified live LLM eval across all 6 failure modes:** The `n=5` live slice only covered `flight_disruption`. The remaining 5 failure modes (`cancellation_penalty`, `hotel_overbooking`, `wallet_payout`, `payment_or_counter_emergency`, `adversarial_or_out_of_scope`) still need a completed live run (`--per-mode 3` or full `n=40`) saved to `reports/`.
+- **Full `n=40` held-out run & multi-model comparison:** We have a complete `n=18` stratified live benchmark across all 6 failure modes on `gemini-3.5-flash-lite`; comparing against a local open-weight model (`qwen2.5:7b` via Ollama/vLLM) on all 40 cases is the next validation step.
 - **Real SnappTrip production traffic:** The 100-case eval set was authored from documented public Iranian complaint modes, not real anonymized SnappTrip chat logs or phone-call transcripts. Messy colloquial Persian, typos, multi-issue rants, and ASR transcription errors will expose edge cases not present in synthetic data.
 
 ---

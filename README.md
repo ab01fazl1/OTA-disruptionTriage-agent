@@ -15,15 +15,27 @@ SnappTrip handles over **1M support calls (52,000+ phone hours/year)** across ~2
 - **Bounded Workflow + Output Guardrail (`src/agent/workflow.py`, `src/agent/guardrails.py`)** uses an OpenAI-compatible LLM (Ollama / vLLM / Groq / OpenRouter) strictly to draft concise Persian replies from verified tool outputs, verifies every Toman figure and percentage before delivery, retries once on violation, and fails safe to human escalation if violations persist.
 - **Scale & Observability (`src/ops/`)** adds Redis/in-memory TTL caching to absorb 10x shared-flight disruption spikes and exports structured traces to Langfuse (with JSONL fallback).
 
-## Held-Out Benchmark (`data/eval_heldout.jsonl`, `n=40`)
+## Held-Out Benchmark
 
-| System | Action Acc | Queue Acc | Refund Math | Hallucination | p95 (ms) | Cost/Ticket |
-|---|---:|---:|---:|---:|---:|---:|
-| `1_naive_prompt_offline` | 65.0% | 75.0% | 0.0% | 52.5% | 0 | $0.00000 |
-| `2_rag_only_offline` | 80.0% | 80.0% | 55.0% | 27.5% | 0 | $0.00000 |
-| `3_hybrid_mcp_guardrail` | **100.0%** | **100.0%** | **100.0%** | **0.0%** | 0 | $0.00000 |
+### Live LLM (`gemini-3.5-flash-lite`, Stratified Across All 6 Failure Modes, `n=18`)
 
-*Note:* The table above reflects the deterministic offline verification harness (`reports/eval_heldout_offline.json`). See [`docs/POSTMORTEM.md`](docs/POSTMORTEM.md) for what is measured vs. what still requires live open-weight LLM evaluation on real traffic.
+| System | Action Acc | Queue Acc | Refund Math (`n=8`) | Hallucination | Retries | Fallbacks | p50 (ms) | p95 (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `1_naive_prompt` | 77.8% | 61.1% | 12.5% | 22.2% | 0.0% | 0.0% | 5,173 | 30,601 |
+| `2_rag_only` | 83.3% | 88.9% | 62.5% | 16.7% | 0.0% | 0.0% | 6,043 | 27,946 |
+| `3_hybrid_mcp_guardrail` | **100.0%** | **100.0%** | **100.0%** | **0.0%** | **5.6%** | **0.0%** | **4,981** | **19,048** |
+
+*Source:* [`reports/eval_heldout_gemini_3_5_flash_lite.json`](reports/eval_heldout_gemini_3_5_flash_lite.json). On 1 of 18 tickets (`5.6%`), the Output Guardrail caught a live violation and self-repaired on attempt #2 (`0.0%` fallback).
+
+### Deterministic Offline CI Gate (`data/eval_heldout.jsonl`, `n=40`)
+
+| System | Action Acc | Queue Acc | Refund Math (`n=20`) | Hallucination |
+|---|---:|---:|---:|---:|
+| `1_naive_prompt_offline` | 65.0% | 75.0% | 0.0% | 52.5% |
+| `2_rag_only_offline` | 80.0% | 80.0% | 55.0% | 27.5% |
+| `3_hybrid_mcp_guardrail` | **100.0%** | **100.0%** | **100.0%** | **0.0%** |
+
+See [`docs/POSTMORTEM.md`](docs/POSTMORTEM.md) for concrete failure traces, latency findings, and what still needs real production traffic validation.
 
 ## Quickstart
 
