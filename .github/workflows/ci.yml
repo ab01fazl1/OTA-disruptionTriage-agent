@@ -1,0 +1,37 @@
+name: CI - Unit Tests & Eval Regression Gate
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Syntax check & unit tests
+        run: |
+          python3 -m compileall -q src data tests
+          python3 -m unittest discover -s tests -v
+
+      - name: Held-out eval regression gate
+        run: |
+          python3 -m src.eval.runner --split heldout --backend offline --out reports/ci_eval.json
+          python3 -c '
+          import json
+          data = json.load(open("reports/ci_eval.json", encoding="utf-8"))
+          hybrid = data[-1]
+          assert hybrid["refund_math_exactness"] == 1.0, f"Refund math regressed: {hybrid}"
+          assert hybrid["action_accuracy"] >= 0.90, f"Action accuracy regressed: {hybrid}"
+          assert hybrid["hallucination_rate"] == 0.0, f"Hallucination regressed: {hybrid}"
+          print("CI Eval Gate PASSED:", hybrid["system_name"], hybrid["action_accuracy"], hybrid["refund_math_exactness"])
+          '
