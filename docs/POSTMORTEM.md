@@ -1,31 +1,70 @@
-# Engineering Post-Mortem: What Went Wrong & What I Would Do Differently
+# Engineering Post-Mortem: SnappTrip Disruption & Refund Triage Agent
 
-## 1. Honest Boundary Between Measured vs. Unmeasured
+This document records what we actually measured, what broke when we moved from offline tests to a live LLM, and what I would build differently before putting this system in front of real SnappTrip customers.
 
-- **Measured and verified (38 unit tests + CI eval gate):**
-  - 100% exact integer-Toman refund calculation across all 60 `dev` and 40 `heldout` cases (including voluntary charter forfeiture vs. involuntary airline cancellation overrides and the 119 vs. 120-minute flight delay boundary).
-  - 100% guardrail enforcement on hallucinated Toman figures (both Persian `۴,۸۰۰,۰۰۰` and ASCII `4,800,000` digits), wrong penalty percentages, forbidden replacement-hotel promises, and prompt-injection override attempts.
-  - >= 95% cache hit rate on a 50-ticket shared-flight disruption burst, cutting repeat MCP lookups to zero after the first ticket.
-- **Not yet measured (must be run before production launch):**
-  - **Live Persian LLM accuracy and latency:** All benchmark numbers currently come from the deterministic offline harness (`GroundedTemplateLLM`). Running `--backend openai` against local `qwen2.5:7b` (Ollama/vLLM) or Groq `llama-3.3-70b-versatile` is required to measure real guardrail-repair rates, p95 latency under GPU load, and Persian phrasing quality.
-  - **Real SnappTrip tickets:** The 100-case eval set was built from documented public complaint modes (hotel overbooking, 24h/72h wallet payouts, charter penalties, double charges, airport-counter emergencies), not live production chat/call logs.
+---
 
-## 2. Key Architectural Decisions & Traps Caught Early
+## 1. Honest Boundary: Measured vs. Unmeasured
 
-1. **Why we killed the autonomous multi-step agent loop for refund math:**
-   Small open-weight models (`7B–8B`) struggle with multi-step tool orchestration and arithmetic—they hit step caps, contradict their own reasoning, or miscompute 40% of 5,000,000 Toman. Moving money math and hard escalation rules into `src/policy/engine.py` behind an MCP tool turned a brittle probabilistic loop into a 100% exact, bounded 2-attempt workflow.
-2. **Persian & Finglish text normalization is non-optional:**
-   Real Iranian users mix Arabic `ي/ك`, Persian `ی/ک`, half-spaces (`\u200c`), Persian digits (`۲۴`), and Finglish (`bardasht az wallet`, `bilit charter`). Without `normalize_persian()` in both the RAG retriever and the Output Guardrail, Persian-digit numbers like `۳,۵۰۰,۰۰۰` would slip right past an ASCII-only guardrail regex.
-3. **Observability must never take down customer traffic:**
-   Wrapping `telemetry.record()` in strict isolation guarantees that a Langfuse outage or disk error never blocks a passenger's triage reply.
+### Verified Deterministically (41 Unit Tests + CI Eval Gate)
+- **Exact integer-Toman refund math (`100%` on 60 `dev` + 40 `heldout` cases):** Verified voluntary charter forfeiture vs. involuntary airline cancellation overrides, system fare time brackets, and the 119 vs. 120-minute flight delay waiver boundary using `BIGINT` Toman arithmetic (`src/policy/engine.py`).
+- **Deterministic Output Guardrail (`100%` unit coverage):** Verified detection of hallucinated Toman figures in both Persian (`۴,۸۰۰,۰۰۰`) and ASCII (`4,800,000`) digits, wrong penalty percentages, unauthorized hotel-replacement promises, instant bank-transfer promises, and Persian/English prompt-injection overrides (`src/agent/guardrails.py`).
+- **Disruption-spike caching (`>= 95%` cache hit rate):** Verified on a 50-ticket shared-flight disruption burst (`tests/test_phase5_ops_and_scale.py`), eliminating repeat MCP lookups after the first ticket.
 
-## 3. What I Would Do Differently for Real Production at SnappTrip
+### Measured on a Live LLM (`gemini-3.5-flash-lite`, Held-Out Persian/Finglish Slice, `n=5`)
+Running `src/eval/runner.py --split heldout --backend openai --limit 5` against Google's OpenAI-compatible endpoint (`FD-013` to `FD-017`, 4 Persian + 1 Finglish `flight_disruption` tickets) produced:
 
-1. **Start with a real PostgreSQL + `pgvector` repository adapter and `bge-m3` embeddings:**
-   Right now `BookingRepository` is in-memory and `PolicyStore` defaults to lexical+bigram retrieval (with an `embed_fn` hook). In production, wire `psycopg` directly to `schema.sql` and run hybrid BM25 + `pgvector` (`bge-m3`) search over live airline/hotel policy versions.
-2. **Decouple burst intake with an async worker queue (Redis Streams / Kafka):**
-   A synchronous FastAPI endpoint with a 3–5s LLM call will exhaust worker threads during a 10x airport closure. Putting `POST /v1/tickets/triage` behind an async queue + webhook/WebSocket reply keeps API intake sub-50ms even during massive spikes.
-3. **Add Persian ASR / phone-transcript intake:**
-   SnappTrip's 52,000+ annual phone hours mean a huge share of disruption tickets arrive by voice. Adding a Persian Whisper/ASR preprocessing stage before `TriageWorkflow.run()` (which already models `channel="phone_transcript"`) unlocks the biggest operational ROI.
-4. **Turn `eval_dev.jsonl` into a live human-in-the-loop flywheel:**
-   Every ticket where the Output Guardrail triggers `fallback_triggered=True` or a human ops agent edits the draft should automatically feed back into the eval suite as a new regression test.
+| System | Action Acc | Queue Acc | Refund Math | Hallucination | p95 (ms) | Cost/Ticket |
+|---|---:|---:|---:|---:|---:|---:|
+| `1_naive_prompt` | 80.0% | 60.0% | 25.0% | 60.0% | 8,032 | $0.00000* |
+| `2_rag_only` | 100.0% | 100.0% | 75.0% | 20.0% | 6,953 | $0.00000* |
+| `3_hybrid_mcp_guardrail` | **100.0%** | **100.0%** | **100.0%** | **0.0%** | 10,374 | $0.00000* |
+
+*\*`Cost/Ticket` printed `$0.00000` because `gemini-3.5-flash-lite` was not yet registered in `PRICES_PER_1M` (see Issue #3 below).*
+
+### Not Yet Measured (Required Before Production Launch)
+- **Full stratified live LLM eval across all 6 failure modes:** The `n=5` live slice only covered `flight_disruption`. The remaining 5 failure modes (`cancellation_penalty`, `hotel_overbooking`, `wallet_payout`, `payment_or_counter_emergency`, `adversarial_or_out_of_scope`) still need a completed live run (`--per-mode 3` or full `n=40`) saved to `reports/`.
+- **Real SnappTrip production traffic:** The 100-case eval set was authored from documented public Iranian complaint modes, not real anonymized SnappTrip chat logs or phone-call transcripts. Messy colloquial Persian, typos, multi-issue rants, and ASR transcription errors will expose edge cases not present in synthetic data.
+
+---
+
+## 2. What Actually Went Wrong Along the Way
+
+### 1. `http.client.RemoteDisconnected` Bypassed Our Retry Handler Mid-Benchmark
+- **What happened:** On our first 40-case live benchmark run, `1_naive_prompt` got through 16 cases (with case 16 `CP-040` spiking to `40,170 ms`), and then crashed at case 17 with `http.client.RemoteDisconnected: Remote end closed connection without response`—losing the entire run.
+- **Root cause:** `src/llm/client.py` only caught `urllib.error.HTTPError` and `urllib.error.URLError`. In Python's standard library, `http.client.RemoteDisconnected` (as well as `TimeoutError` and `OSError`) does **not** inherit from `urllib.error.URLError`.
+- **Fix (`3797f7a`):** Expanded the transient retry block to catch `(urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError)` and added a regression test simulating `RemoteDisconnected`.
+
+### 2. Free-Tier Rate Limits & Missing Client-Side Pacing
+- **What happened:** Evaluating 3 systems × 40 cases requires 120+ sequential LLM calls (more when the Output Guardrail triggers a repair retry). Without pacing, back-to-back calls quickly collide with free-tier RPM limits, and a `0.5s`/`1.0s` backoff is far too short for `429` cooldowns.
+- **Fix (`ec4e553`):** Added monotonic `min_interval_s` pacing (`--delay`), `Retry-After` header parsing, longer `429` backoff, live per-case progress output, and `--per-mode N` stratified slicing.
+
+### 3. Hosted Model Deprecation Drift & Silent `$0.00000` Cost Reporting
+- **What happened:** Our first live attempt targeted `gemini-2.5-flash-lite` and immediately returned HTTP `404` (`model is no longer available to new users; update to gemini-3.5-flash-lite`). After switching models, the eval table reported `$0.00000` per ticket because `estimate_cost_usd()` defaults unknown model IDs to `(0.0, 0.0)`.
+- **Lesson:** Never hardcode hosted model IDs in code (keep them in env config), and treat unpriced models as `None` / `"unpriced"` rather than silently printing `$0.00000`.
+
+### 4. Real Tail Latency Exposed Why Synchronous Triage Won't Survive a Spike
+- **What happened:** Even on a tiny `n=5` live slice, `2_rag_only` had a `6.95s` p95 and `3_hybrid_mcp_guardrail` hit `10.37s` p95 (reflecting the extra latency when the Output Guardrail catches a mistake and fires attempt #2). During the 40-case attempt, individual calls spiked to `19.96s` (`FD-020`) and `40.17s` (`CP-040`).
+- **Lesson:** A synchronous FastAPI endpoint holding HTTP workers open for 7–40 seconds will collapse during a 10x airport-closure surge.
+
+### 5. Even With Policy RAG + Booking JSON, the Live LLM Still Missed Money Math
+- **What happened:** On the live `n=5` slice, `2_rag_only` achieved 100% action and queue accuracy—yet still miscalculated **1 of 4 refunds (`75.0%`)** and produced a **20.0% hallucination rate**.
+- **Lesson:** Putting policy rules in a RAG prompt is not enough for financial calculations. Moving refund math into deterministic Python behind an MCP tool (`src/policy/engine.py`) was the single highest-leverage architectural decision in the project.
+
+---
+
+## 3. Architectural Decisions That Paid Off
+
+1. **Deterministic Python owns money math and hard escalation boundaries:** Small or fast LLMs only draft Persian replies from verified tool JSON, bounded to at most 2 attempts with a fail-safe human escalation fallback.
+2. **Persian & Finglish normalization everywhere (`normalize_persian()`):** Real Iranian users mix Arabic `ي/ك`, Persian `ی/ک`, half-spaces (`\u200c`), Persian digits (`۲۴`), and Finglish (`bardasht az wallet`, `bilit charter`). Normalizing both RAG queries and Output Guardrail regexes prevents Persian-digit hallucinations (`۳,۵۰۰,۰۰۰`) from slipping past ASCII checks.
+3. **Fault-isolated observability:** Wrapping `telemetry.record()` so Langfuse outages or disk write errors never bubble up ensures observability can never take down customer support traffic.
+
+---
+
+## 4. What I Would Do Differently for Production at SnappTrip
+
+1. **Decouple intake with an async worker queue (Redis Streams / Kafka):** Return `202 Accepted` in `<50ms` from `POST /v1/tickets/triage`, process LLM drafting + guardrail retries on async workers, and push the verified reply via webhook/WebSocket.
+2. **Add resumable per-case checkpointing to the eval harness:** Long live benchmarks should append each completed prediction to a `.ckpt.jsonl` file so a network blip or quota limit never wastes completed API calls.
+3. **Wire PostgreSQL + `pgvector` (`bge-m3`) directly to `schema.sql`:** Replace the in-memory `BookingRepository` and lexical-default `PolicyStore` with live `psycopg` queries and hybrid BM25 + `pgvector` retrieval over versioned airline/hotel policies.
+4. **Add Persian ASR intake for phone calls:** SnappTrip's 52,000+ annual phone hours mean a large share of disruption load arrives by voice. Putting a Persian Whisper/ASR stage ahead of `TriageWorkflow.run()` (which already models `channel="phone_transcript"`) unlocks the largest operational impact.
+5. **Close the human-in-the-loop eval flywheel:** Automatically capture every ticket where `fallback_triggered=True` or a human agent edits the draft, strip PII, and append it to `eval_dev.jsonl` as a permanent CI regression test.
