@@ -5,6 +5,7 @@ telemetry so the exact same code runs against local open-weight models or free-t
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import time
@@ -158,7 +159,7 @@ class OpenAICompatibleClient:
                     continue
                 err_body = exc.read().decode("utf-8", "replace")[:300]
                 raise RuntimeError(f"LLM HTTP {exc.code} from {url}: {err_body}") from exc
-            except urllib.error.URLError as exc:
+            except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
                 last_err = exc
                 if attempt < self.max_retries:
                     self._sleep(self.backoff_s * (2 ** attempt))

@@ -168,14 +168,28 @@ def render_markdown_table(results: Sequence[SystemMetrics]) -> str:
     return "\n".join(lines)
 
 
+def _stratified_sample(cases: Sequence[Dict[str, Any]], per_mode: int) -> List[Dict[str, Any]]:
+    counts: Dict[str, int] = defaultdict(int)
+    selected: List[Dict[str, Any]] = []
+    for c in cases:
+        m = c["failure_mode"]
+        if counts[m] < per_mode:
+            selected.append(c)
+            counts[m] += 1
+    return selected
+
+
 def run_benchmark(
     split: str = "heldout",
     backend: str = "offline",
     limit: Optional[int] = None,
+    per_mode: Optional[int] = None,
     delay_s: float = 0.0,
     verbose: bool = False,
 ) -> List[SystemMetrics]:
     cases = load_split(split)
+    if per_mode is not None:
+        cases = _stratified_sample(cases, per_mode)
     if limit is not None:
         cases = cases[:limit]
 
@@ -203,6 +217,7 @@ def main() -> None:
     p.add_argument("--split", choices=["dev", "heldout"], default="heldout")
     p.add_argument("--backend", choices=["offline", "openai"], default="offline")
     p.add_argument("--limit", type=int, default=None)
+    p.add_argument("--per-mode", type=int, default=None, help="Take N cases from each failure mode (stratified slice)")
     p.add_argument("--delay", type=float, default=0.0, help="Min seconds between live LLM calls (free-tier RPM pacing)")
     p.add_argument("--verbose", action="store_true", help="Print per-case progress during live evals")
     p.add_argument("--out", type=str, default="")
@@ -212,6 +227,7 @@ def main() -> None:
         split=args.split,
         backend=args.backend,
         limit=args.limit,
+        per_mode=args.per_mode,
         delay_s=args.delay,
         verbose=args.verbose or (args.backend == "openai"),
     )

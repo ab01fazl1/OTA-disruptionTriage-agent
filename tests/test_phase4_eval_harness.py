@@ -86,6 +86,40 @@ class Phase4EvalHarnessTests(unittest.TestCase):
         exc = urllib.error.HTTPError("http://x", 429, "Too Many Requests", hdrs, None)
         self.assertEqual(client._retry_delay(exc, attempt=0), 7.0)
 
+    def test_client_retries_remote_disconnected(self) -> None:
+        import http.client
+        import json
+        from unittest.mock import patch
+        from src.llm.client import OpenAICompatibleClient
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self) -> bytes:
+                return json.dumps({
+                    "model": "test-model",
+                    "choices": [{"message": {"content": "ok"}}],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 2},
+                }).encode("utf-8")
+
+        calls = {"n": 0}
+
+        def flaky_urlopen(req, timeout=60.0):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise http.client.RemoteDisconnected("Remote end closed connection without response")
+            return _FakeResp()
+
+        client = OpenAICompatibleClient(max_retries=2, backoff_s=0.0, sleep_fn=lambda _: None)
+        with patch("urllib.request.urlopen", side_effect=flaky_urlopen):
+            resp = client.chat([{"role": "user", "content": "hi"}])
+        self.assertEqual(resp.content, "ok")
+        self.assertEqual(calls["n"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()
