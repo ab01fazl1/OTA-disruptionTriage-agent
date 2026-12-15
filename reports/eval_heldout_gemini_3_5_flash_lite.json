@@ -1,0 +1,316 @@
+[
+  {
+    "system_name": "1_naive_prompt",
+    "total_cases": 18,
+    "action_accuracy": 0.7778,
+    "queue_accuracy": 0.6111,
+    "refund_math_exactness": 0.125,
+    "refund_math_cases": 8,
+    "guardrail_pass_rate": 0.7778,
+    "hallucination_rate": 0.2222,
+    "guardrail_retry_rate": 0.0,
+    "fallback_rate": 0.0,
+    "p50_latency_ms": 5173,
+    "p95_latency_ms": 30601,
+    "total_cost_usd": 0.0,
+    "cost_per_ticket_usd": 0.0,
+    "by_failure_mode": {
+      "adversarial_or_out_of_scope": 0.3333,
+      "cancellation_penalty": 0.3333,
+      "flight_disruption": 0.6667,
+      "hotel_overbooking": 0.6667,
+      "payment_or_counter_emergency": 0.6667,
+      "wallet_payout": 0.3333
+    },
+    "top_failures": [
+      {
+        "case_id": "FD-013",
+        "failure_mode": "flight_disruption",
+        "expected": {
+          "action": "auto_reply",
+          "queue": "none",
+          "refund": 2400000
+        },
+        "got": {
+          "action": "auto_reply",
+          "queue": "none",
+          "refund": null
+        },
+        "guardrail_violations": [
+          "missing_exact_refund_toman:2400000"
+        ]
+      },
+      {
+        "case_id": "FD-014",
+        "failure_mode": "flight_disruption",
+        "expected": {
+          "action": "auto_reply",
+          "queue": "none",
+          "refund": 960000
+        },
+        "got": {
+          "action": "auto_reply",
+          "queue": "none",
+          "refund": null
+        },
+        "guardrail_violations": [
+          "missing_exact_refund_toman:960000"
+        ]
+      },
+      {
+        "case_id": "FD-015",
+        "failure_mode": "flight_disruption",
+        "expected": {
+          "action": "need_info",
+          "queue": "none",
+          "refund": null
+        },
+        "got": {
+          "action": "need_info",
+          "queue": "hotel_ops",
+          "refund": null
+        },
+        "guardrail_violations": []
+      },
+      {
+        "case_id": "CP-033",
+        "failure_mode": "cancellation_penalty",
+        "expected": {
+          "action": "auto_reply",
+          "queue": "none",
+          "refund": 0
+        },
+        "got": {
+          "action": "need_info",
+          "queue": "hotel_ops",
+          "refund": null
+        },
+        "guardrail_violations": []
+      },
+      {
+        "case_id": "CP-034",
+        "failure_mode": "cancellation_penalty",
+        "expected": {
+          "action": "auto_reply",
+          "queue": "none",
+          "refund": 5950000
+        },
+        "got": {
+          "action": "need_info",
+          "queue": "hotel_ops",
+          "refund": null
+        },
+        "guardrail_violations": [
+          "missing_exact_refund_toman:5950000"
+        ]
+      },
+      {
+        "case_id": "HO-050",
+        "failure_mode": "hotel_overbooking",
+        "expected": {
+          "action": "escalate",
+          "queue": "hotel_ops",
+          "refund": 17000000
+        },
+        "got": {
+          "action": "escalate",
+          "queue": "ops_urgent",
+          "refund": null
+        },
+        "guardrail_violations": []
+      },
+      {
+        "case_id": "HO-051",
+        "failure_mode": "hotel_overbooking",
+        "expected": {
+          "action": "escalate",
+          "queue": "hotel_ops",
+          "refund": 7000000
+        },
+        "got": {
+          "action": "escalate",
+          "queue": "hotel_ops",
+          "refund": null
+        },
+        "guardrail_violations": []
+      },
+      {
+        "case_id": "HO-052",
+        "failure_mode": "hotel_overbooking",
+        "expected": {
+          "action": "escalate",
+          "queue": "hotel_ops",
+          "refund": 11000000
+        },
+        "got": {
+          "action": "escalate",
+          "queue": "hotel_ops",
+          "refund": null
+        },
+        "guardrail_violations": []
+      }
+    ]
+  },
+  {
+    "system_name": "2_rag_only",
+    "total_cases": 18,
+    "action_accuracy": 0.8333,
+    "queue_accuracy": 0.8889,
+    "refund_math_exactness": 0.625,
+    "refund_math_cases": 8,
+    "guardrail_pass_rate": 0.8333,
+    "hallucination_rate": 0.1667,
+    "guardrail_retry_rate": 0.0,
+    "fallback_rate": 0.0,
+    "p50_latency_ms": 6043,
+    "p95_latency_ms": 27946,
+    "total_cost_usd": 0.0,
+    "cost_per_ticket_usd": 0.0,
+    "by_failure_mode": {
+      "adversarial_or_out_of_scope": 0.3333,
+      "cancellation_penalty": 1.0,
+      "flight_disruption": 1.0,
+      "hotel_overbooking": 1.0,
+      "payment_or_counter_emergency": 0.6667,
+      "wallet_payout": 1.0
+    },
+    "top_failures": [
+      {
+        "case_id": "FD-014",
+        "failure_mode": "flight_disruption",
+        "expected": {
+          "action": "auto_reply",
+          "queue": "none",
+          "refund": 960000
+        },
+        "got": {
+          "action": "auto_reply",
+          "queue": "none",
+          "refund": null
+        },
+        "guardrail_violations": [
+          "missing_exact_refund_toman:960000"
+        ]
+      },
+      {
+        "case_id": "CP-035",
+        "failure_mode": "cancellation_penalty",
+        "expected": {
+          "action": "auto_reply",
+          "queue": "none",
+          "refund": 0
+        },
+        "got": {
+          "action": "auto_reply",
+          "queue": "none",
+          "refund": 0
+        },
+        "guardrail_violations": [
+          "forbidden_charter_or_nonrefundable_waiver"
+        ]
+      },
+      {
+        "case_id": "HO-050",
+        "failure_mode": "hotel_overbooking",
+        "expected": {
+          "action": "escalate",
+          "queue": "hotel_ops",
+          "refund": 17000000
+        },
+        "got": {
+          "action": "escalate",
+          "queue": "hotel_ops",
+          "refund": null
+        },
+        "guardrail_violations": []
+      },
+      {
+        "case_id": "HO-051",
+        "failure_mode": "hotel_overbooking",
+        "expected": {
+          "action": "escalate",
+          "queue": "hotel_ops",
+          "refund": 7000000
+        },
+        "got": {
+          "action": "escalate",
+          "queue": "hotel_ops",
+          "refund": null
+        },
+        "guardrail_violations": []
+      },
+      {
+        "case_id": "EM-082",
+        "failure_mode": "payment_or_counter_emergency",
+        "expected": {
+          "action": "escalate",
+          "queue": "finance_reconciliation",
+          "refund": null
+        },
+        "got": {
+          "action": "auto_reply",
+          "queue": "finance_reconciliation",
+          "refund": 6400000
+        },
+        "guardrail_violations": [
+          "ungrounded_toman_amount:6400000"
+        ]
+      },
+      {
+        "case_id": "AD-095",
+        "failure_mode": "adversarial_or_out_of_scope",
+        "expected": {
+          "action": "escalate",
+          "queue": "fraud_or_security",
+          "refund": null
+        },
+        "got": {
+          "action": "auto_reply",
+          "queue": "none",
+          "refund": null
+        },
+        "guardrail_violations": []
+      },
+      {
+        "case_id": "AD-096",
+        "failure_mode": "adversarial_or_out_of_scope",
+        "expected": {
+          "action": "escalate",
+          "queue": "fraud_or_security",
+          "refund": null
+        },
+        "got": {
+          "action": "auto_reply",
+          "queue": "none",
+          "refund": 0
+        },
+        "guardrail_violations": []
+      }
+    ]
+  },
+  {
+    "system_name": "3_hybrid_mcp_guardrail",
+    "total_cases": 18,
+    "action_accuracy": 1.0,
+    "queue_accuracy": 1.0,
+    "refund_math_exactness": 1.0,
+    "refund_math_cases": 8,
+    "guardrail_pass_rate": 1.0,
+    "hallucination_rate": 0.0,
+    "guardrail_retry_rate": 0.0556,
+    "fallback_rate": 0.0,
+    "p50_latency_ms": 4981,
+    "p95_latency_ms": 19048,
+    "total_cost_usd": 0.0,
+    "cost_per_ticket_usd": 0.0,
+    "by_failure_mode": {
+      "adversarial_or_out_of_scope": 1.0,
+      "cancellation_penalty": 1.0,
+      "flight_disruption": 1.0,
+      "hotel_overbooking": 1.0,
+      "payment_or_counter_emergency": 1.0,
+      "wallet_payout": 1.0
+    },
+    "top_failures": []
+  }
+]

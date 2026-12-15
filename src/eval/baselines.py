@@ -33,6 +33,8 @@ class EvalPrediction:
     guardrail_passed: bool
     latency_ms: int
     cost_usd: float
+    attempts: int = 1
+    fallback_triggered: bool = False
 
 
 class TriageSystem(Protocol):
@@ -315,4 +317,6 @@ class HybridMCPSystem:
             guardrail_passed=res.guardrail_passed,
             latency_ms=res.latency_ms,
             cost_usd=res.cost_usd,
+            attempts=res.attempts,
+            fallback_triggered=res.fallback_triggered,
         )
