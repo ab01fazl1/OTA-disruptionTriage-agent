@@ -154,22 +154,29 @@ class TestPostgresAndChatUI(unittest.TestCase):
                 "هنوز هم مبلغ 9,999,999 تومان برمی‌گردد.",
             ]),
         )
-        res = wf.run(
-            ticket_id="TKT-TRACE",
-            message_text="پروازم تاخیر خورده چقدر برمیگرده؟",
-            user_id="USR-101",
-        )
-        self.assertTrue(res.fallback_triggered)
-        components = [s["component"] for s in res.execution_trace]
-        self.assertIn("mcp:evaluate_ticket_policy", components)
-        self.assertIn("mcp:search_policies", components)
-        self.assertIn("guardrails.verify_reply", components)
-        self.assertIn("workflow.fail_safe_escalate", components)
-        # Verify raw LLM draft and guardrail violations are exposed in trace outputs
-        guardrail_steps = [s for s in res.execution_trace if s["component"] == "guardrails.verify_reply"]
+        service = TriageAPIService(wf)
+        code, payload = service.triage_ticket({
+            "ticket_id": "TKT-TRACE",
+            "message_text": "پروازم تاخیر خورده چقدر برمیگرده؟",
+            "user_id": "USR-101",
+        })
+        self.assertEqual(code, 200)
+        self.assertTrue(payload["fallback_triggered"])
+        trace = payload["execution_trace"]
+        categories = [s["category"] for s in trace]
+        self.assertEqual(categories[0], "api")
+        self.assertEqual(categories[-1], "api")
+        for expected_cat in ("workflow", "db", "policy", "rag", "llm", "guardrail", "fallback"):
+            self.assertIn(expected_cat, categories)
+        # Verify LLM call logs full messages_sent and raw_draft_fa, and guardrail logs extracted ints
+        llm_steps = [s for s in trace if s["category"] == "llm"]
+        self.assertEqual(len(llm_steps), 2)
+        self.assertIn("messages_sent", llm_steps[0]["input"])
+        self.assertIn("raw_draft_fa", llm_steps[0]["output"])
+        guardrail_steps = [s for s in trace if s["category"] == "guardrail"]
         self.assertEqual(len(guardrail_steps), 2)
         self.assertFalse(guardrail_steps[0]["output"]["passed"])
-        self.assertTrue(len(guardrail_steps[0]["output"]["violations"]) >= 1)
+        self.assertIn(9999999, guardrail_steps[0]["output"]["extracted_integers"])
 
 
 if __name__ == "__main__":

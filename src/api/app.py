@@ -88,7 +88,33 @@ class TriageAPIService:
             booking_id_or_pnr=str(booking_ref) if booking_ref else None,
             user_id=str(user_id) if user_id else None,
         )
-        return 200, result.to_dict()
+        payload = result.to_dict()
+        api_ingress = {
+            "step": "API Request Received",
+            "component": "POST /v1/tickets/triage -> src.api.app.TriageAPIService.triage_ticket()",
+            "function": "POST /v1/tickets/triage -> src.api.app.TriageAPIService.triage_ticket()",
+            "category": "api",
+            "description": "Validated incoming HTTP JSON payload, assigned ticket_id, and dispatched to TriageWorkflow.run().",
+            "status": "ok",
+            "offset_ms": 0,
+            "duration_ms": 0,
+            "input": {"http_method": "POST", "path": "/v1/tickets/triage", "body": body},
+            "output": {"ticket_id": ticket_id, "user_id": user_id, "booking_id_or_pnr": booking_ref},
+        }
+        api_egress = {
+            "step": "API Response Returned",
+            "component": "src.api.app.TriageAPIService.triage_ticket() -> HTTP 200 OK",
+            "function": "src.api.app.TriageAPIService.triage_ticket() -> HTTP 200 OK",
+            "category": "api",
+            "description": "Serialized TriageResult JSON and returned HTTP 200 OK to the chat client.",
+            "status": "ok",
+            "offset_ms": payload["latency_ms"],
+            "duration_ms": 0,
+            "input": {"action": payload["action"], "queue": payload["queue"], "guardrail_passed": payload["guardrail_passed"]},
+            "output": {"http_status": 200, "reply_fa": payload["reply_fa"], "total_latency_ms": payload["latency_ms"]},
+        }
+        payload["execution_trace"] = [api_ingress] + list(payload.get("execution_trace") or []) + [api_egress]
+        return 200, payload
 
     def mcp_rpc(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         if not isinstance(body, dict) or "method" not in body:
