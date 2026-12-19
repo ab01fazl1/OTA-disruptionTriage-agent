@@ -140,6 +140,36 @@ class TestPostgresAndChatUI(unittest.TestCase):
         code2, bookings_payload = service.user_bookings("USR-102")
         self.assertEqual(code2, 200)
         self.assertEqual(bookings_payload["bookings"][0]["service_type"], "hotel")
+        self.assertIn("inspectorPanel", html)
+        self.assertIn("execution_trace", html)
+
+    def test_execution_trace_captures_inputs_outputs_and_fallback(self) -> None:
+        from src.llm.client import ScriptedLLM
+
+        _, bookings = load_seed_catalog()
+        wf = TriageWorkflow(
+            mcp_server=SnappTripMCPServer(BookingRepository(bookings)),
+            llm_client=ScriptedLLM([
+                "مبلغ 9,999,999 تومان برمی‌گردد.",
+                "هنوز هم مبلغ 9,999,999 تومان برمی‌گردد.",
+            ]),
+        )
+        res = wf.run(
+            ticket_id="TKT-TRACE",
+            message_text="پروازم تاخیر خورده چقدر برمیگرده؟",
+            user_id="USR-101",
+        )
+        self.assertTrue(res.fallback_triggered)
+        components = [s["component"] for s in res.execution_trace]
+        self.assertIn("mcp:evaluate_ticket_policy", components)
+        self.assertIn("mcp:search_policies", components)
+        self.assertIn("guardrails.verify_reply", components)
+        self.assertIn("workflow.fail_safe_escalate", components)
+        # Verify raw LLM draft and guardrail violations are exposed in trace outputs
+        guardrail_steps = [s for s in res.execution_trace if s["component"] == "guardrails.verify_reply"]
+        self.assertEqual(len(guardrail_steps), 2)
+        self.assertFalse(guardrail_steps[0]["output"]["passed"])
+        self.assertTrue(len(guardrail_steps[0]["output"]["violations"]) >= 1)
 
 
 if __name__ == "__main__":
