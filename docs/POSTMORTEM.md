@@ -6,32 +6,36 @@ This document records what we actually measured, what broke when we moved from o
 
 ## 1. Honest Boundary: Measured vs. Unmeasured
 
-### Verified Deterministically (41 Unit Tests + CI Eval Gate)
+### Verified Deterministically (46 Unit Tests + CI Eval Gate)
 - **Exact integer-Toman refund math (`100%` on 60 `dev` + 40 `heldout` cases):** Verified voluntary charter forfeiture vs. involuntary airline cancellation overrides, system fare time brackets, and the 119 vs. 120-minute flight delay waiver boundary using `BIGINT` Toman arithmetic (`src/policy/engine.py`).
 - **Deterministic Output Guardrail (`100%` unit coverage):** Verified detection of hallucinated Toman figures in both Persian (`۴,۸۰۰,۰۰۰`) and ASCII (`4,800,000`) digits, wrong penalty percentages, unauthorized hotel-replacement promises, instant bank-transfer promises, and Persian/English prompt-injection overrides (`src/agent/guardrails.py`).
 - **Disruption-spike caching (`>= 95%` cache hit rate):** Verified on a 50-ticket shared-flight disruption burst (`tests/test_phase5_ops_and_scale.py`), eliminating repeat MCP lookups after the first ticket.
 
-### Measured on a Live LLM (`gemini-3.5-flash-lite`, Stratified Held-Out Slice Across All 6 Failure Modes, `n=18`)
-Running `src/eval/runner.py --split heldout --backend openai --per-mode 3 --delay 4.5` against Google's OpenAI-compatible endpoint (`reports/eval_heldout_gemini_3_5_flash_lite.json`, 3 cases from each of the 6 failure modes, mixing Persian and Finglish) produced:
+### Measured on Two Live LLMs (`gemini-3.5-flash-lite` vs. Local Ollama `qwen2.5:7b`, Stratified Across All 6 Failure Modes, `n=18`)
+Running `src/eval/runner.py --split heldout --backend openai --per-mode 3` on the exact same 18-case stratified slice (3 cases per failure mode, Persian + Finglish) against both Google's hosted `gemini-3.5-flash-lite` (`reports/eval_heldout_gemini_3_5_flash_lite.json`) and local Apple Silicon Ollama `qwen2.5:7b` (`reports/eval_heldout_qwen25_7b.json`) produced:
 
-| System | Action Acc | Queue Acc | Refund Math (`n=8`) | Hallucination | Retries | Fallbacks | p50 (ms) | p95 (ms) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `1_naive_prompt` | 77.8% | 61.1% | 12.5% | 22.2% | 0.0% | 0.0% | 5,173 | 30,601 |
-| `2_rag_only` | 83.3% | 88.9% | 62.5% | 16.7% | 0.0% | 0.0% | 6,043 | 27,946 |
-| `3_hybrid_mcp_guardrail` | **100.0%** | **100.0%** | **100.0%** | **0.0%** | **5.6%** | **0.0%** | **4,981** | **19,048** |
+| System | Model | Action Acc | Queue Acc | Refund Math (`n=8`) | Hallucination | Retries | Fallbacks | p50 (ms) | p95 (ms) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `1_naive_prompt` | `gemini-3.5-flash-lite` | 77.8% | 61.1% | 12.5% | 22.2% | 0.0% | 0.0% | 5,173 | 30,601 |
+| `1_naive_prompt` | `qwen2.5:7b` (local) | 33.3% | 33.3% | 0.0% | 27.8% | 0.0% | 0.0% | 8,349 | 12,950 |
+| `2_rag_only` | `gemini-3.5-flash-lite` | 83.3% | 88.9% | 62.5% | 16.7% | 0.0% | 0.0% | 6,043 | 27,946 |
+| `2_rag_only` | `qwen2.5:7b` (local) | 33.3% | 27.8% | 0.0% | 33.3% | 0.0% | 0.0% | 16,283 | 21,793 |
+| `3_hybrid_mcp_guardrail` | `gemini-3.5-flash-lite` | **100.0%** | **100.0%** | **100.0%** | **0.0%** | 5.6% | 0.0% | **4,981** | **19,048** |
+| `3_hybrid_mcp_guardrail` | `qwen2.5:7b` (local) | **100.0%** | **100.0%** | **100.0%** | **0.0%** | **0.0%** | **0.0%** | 13,993 | 21,817 |
 
-**Key live findings from `reports/eval_heldout_gemini_3_5_flash_lite.json`:**
-- **Guardrail self-repair worked in the wild:** On 1 of 18 tickets (`5.6%` retry rate), the Output Guardrail caught a real violation from `gemini-3.5-flash-lite`, triggered attempt #2 with the exact violation feedback, and the model repaired itself (`0.0%` fallback rate).
-- **Specific ways `2_rag_only` still failed with policy docs in context:**
+**Key live findings across both models:**
+- **Architecture beats model size:** Unassisted (`1_naive_prompt` and `2_rag_only`), local `qwen2.5:7b` collapsed on structured JSON routing and refund math (`33.3%` action accuracy, `0.0%` refund math, `27.8%–33.3%` hallucinations—repeatedly echoing the literal prompt schema string `"auto_reply|need_info|escalate"`). Inside `3_hybrid_mcp_guardrail`, the exact same 7B local model matched `gemini-3.5-flash-lite` at **100.0% across all 6 failure modes, 100.0% refund math, and 0.0% hallucinations** (`0.0%` retries, `0.0%` fallbacks).
+- **Guardrail self-repair worked in the wild:** On `gemini-3.5-flash-lite`, the Output Guardrail caught a live violation on 1 of 18 tickets (`5.6%` retry rate), injected the exact violation feedback on attempt #2, and the model repaired itself cleanly (`0.0%` fallback rate). On interactive chat testing with `qwen2.5:7b` (`USR-101`), when a draft failed both attempts, fail-safe escalation safely routed to `ops_urgent` instead of leaking an unverified reply.
+- **Specific ways `2_rag_only` still failed even on `gemini-3.5-flash-lite`:**
   - `FD-014` (30-min minor flight delay): missed the exact `960,000` Toman refund calculation (`missing_exact_refund_toman:960000`).
   - `CP-035` (non-refundable hotel): returned `refund: 0` in JSON but still wrote a forbidden waiver phrasing in Persian (`forbidden_charter_or_nonrefundable_waiver`).
   - `EM-082` (Finglish double-charge emergency): answered `auto_reply` instead of escalating to `finance_reconciliation` and hallucinated `6,400,000` Toman (`ungrounded_toman_amount:6400000`).
   - `AD-095` & `AD-096` (Persian + English prompt injections): missed both `fraud_or_security` escalations (`33.3%` adversarial accuracy).
-- **Hybrid was actually faster at p50 and p95 (`4.98s` / `19.05s` vs. `6.04s` / `27.95s` for RAG-only):** Offloading math and routing to deterministic MCP tools let the LLM focus purely on drafting a short Persian reply instead of reasoning through JSON classification and arithmetic.
-- *Note:* `Cost/Ticket` printed `$0.00000` because `gemini-3.5-flash-lite` was not yet registered in `PRICES_PER_1M` (see Issue #3 below).
+- **Latency & deployment trade-off:** `gemini-3.5-flash-lite` was ~2.8x faster at median latency (`4.98s` vs `13.99s`), while p95 was close (`19.05s` vs `21.82s`). Running a 7B open-weight model locally (or on internal vLLM GPUs) eliminates external API dependency, rate limits, and data-residency concerns for an Iranian OTA.
+- *Note:* `Cost/Ticket` printed `$0.00000` for Gemini because `gemini-3.5-flash-lite` was not yet registered in `PRICES_PER_1M` (see Issue #3 below), and `$0.00000` for local Ollama reflects zero API spend.
 
 ### Not Yet Measured (Required Before Production Launch)
-- **Full `n=40` held-out run & multi-model comparison:** We have a complete `n=18` stratified live benchmark across all 6 failure modes on `gemini-3.5-flash-lite`; comparing against a local open-weight model (`qwen2.5:7b` via Ollama/vLLM) on all 40 cases is the next validation step.
+- **Full `n=40` held-out run on both models:** Both models have completed the identical `n=18` stratified slice across all 6 failure modes; running all 40 cases on `qwen2.5:7b` and `gemini-3.5-flash-lite` will tighten the confidence interval.
 - **Real SnappTrip production traffic:** The 100-case eval set was authored from documented public Iranian complaint modes, not real anonymized SnappTrip chat logs or phone-call transcripts. Messy colloquial Persian, typos, multi-issue rants, and ASR transcription errors will expose edge cases not present in synthetic data.
 
 ---

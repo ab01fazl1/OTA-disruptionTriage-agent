@@ -17,15 +17,18 @@ SnappTrip handles over **1M support calls (52,000+ phone hours/year)** across ~2
 
 ## Held-Out Benchmark
 
-### Live LLM (`gemini-3.5-flash-lite`, Stratified Across All 6 Failure Modes, `n=18`)
+### Live LLMs: `gemini-3.5-flash-lite` vs. Local Ollama `qwen2.5:7b` (Stratified Across All 6 Failure Modes, `n=18`)
 
-| System | Action Acc | Queue Acc | Refund Math (`n=8`) | Hallucination | Retries | Fallbacks | p50 (ms) | p95 (ms) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `1_naive_prompt` | 77.8% | 61.1% | 12.5% | 22.2% | 0.0% | 0.0% | 5,173 | 30,601 |
-| `2_rag_only` | 83.3% | 88.9% | 62.5% | 16.7% | 0.0% | 0.0% | 6,043 | 27,946 |
-| `3_hybrid_mcp_guardrail` | **100.0%** | **100.0%** | **100.0%** | **0.0%** | **5.6%** | **0.0%** | **4,981** | **19,048** |
+| System | Model | Action Acc | Queue Acc | Refund Math (`n=8`) | Hallucination | Retries | Fallbacks | p50 (ms) | p95 (ms) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `1_naive_prompt` | `gemini-3.5-flash-lite` | 77.8% | 61.1% | 12.5% | 22.2% | 0.0% | 0.0% | 5,173 | 30,601 |
+| `1_naive_prompt` | `qwen2.5:7b` (local) | 33.3% | 33.3% | 0.0% | 27.8% | 0.0% | 0.0% | 8,349 | 12,950 |
+| `2_rag_only` | `gemini-3.5-flash-lite` | 83.3% | 88.9% | 62.5% | 16.7% | 0.0% | 0.0% | 6,043 | 27,946 |
+| `2_rag_only` | `qwen2.5:7b` (local) | 33.3% | 27.8% | 0.0% | 33.3% | 0.0% | 0.0% | 16,283 | 21,793 |
+| `3_hybrid_mcp_guardrail` | `gemini-3.5-flash-lite` | **100.0%** | **100.0%** | **100.0%** | **0.0%** | 5.6% | 0.0% | **4,981** | **19,048** |
+| `3_hybrid_mcp_guardrail` | `qwen2.5:7b` (local) | **100.0%** | **100.0%** | **100.0%** | **0.0%** | **0.0%** | **0.0%** | 13,993 | 21,817 |
 
-*Source:* [`reports/eval_heldout_gemini_3_5_flash_lite.json`](reports/eval_heldout_gemini_3_5_flash_lite.json). On 1 of 18 tickets (`5.6%`), the Output Guardrail caught a live violation and self-repaired on attempt #2 (`0.0%` fallback).
+*Sources:* [`reports/eval_heldout_gemini_3_5_flash_lite.json`](reports/eval_heldout_gemini_3_5_flash_lite.json) and [`reports/eval_heldout_qwen25_7b.json`](reports/eval_heldout_qwen25_7b.json). Architecture beats raw model size: unassisted, local `qwen2.5:7b` scored `0.0%` on refund math, yet inside `3_hybrid_mcp_guardrail` it matched `gemini-3.5-flash-lite` at `100.0%` accuracy and `0.0%` hallucinations with zero external API dependency.
 
 ### Deterministic Offline CI Gate (`data/eval_heldout.jsonl`, `n=40`)
 
@@ -39,7 +42,7 @@ See [`docs/POSTMORTEM.md`](docs/POSTMORTEM.md) for concrete failure traces, late
 
 ## Quickstart
 
-### 1. Run all 38 unit tests & offline held-out eval (zero dependencies)
+### 1. Run all 46 unit tests & offline held-out eval (zero dependencies)
 
 ```bash
 ./scripts/check.sh
