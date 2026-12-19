@@ -1,0 +1,137 @@
+{
+  "users": [
+    {
+      "user_id": "USR-101",
+      "display_name": "سارا محمدی (پرواز چارتری با تاخیر ۱۵۰ دقیقه)",
+      "suggested_prompt": "سلام، پروازم ۲ ساعت و نیم تاخیر خورده و بلیتم چارتری هست. چقدر از پولم برمیگرده؟"
+    },
+    {
+      "user_id": "USR-102",
+      "display_name": "علی رضایی (هتل اوربوک‌شده در مشهد)",
+      "suggested_prompt": "رسیدم هتل درویشی مشهد میگن اتاق پره و اوربوک شده! چیکار کنم؟"
+    },
+    {
+      "user_id": "USR-103",
+      "display_name": "مریم کریمی (برداشت از کیف پول به همان کارت)",
+      "suggested_prompt": "پولم اومده تو کیف پول، درخواست برداشت به همون کارت زدم کی میشینه به حسابم؟"
+    },
+    {
+      "user_id": "USR-104",
+      "display_name": "رضا احمدی (کسر وجه تکراری بلیت قطار)",
+      "suggested_prompt": "دو بار پول بلیت قطارم از حسابم کم شده ولی بلیتی صادر نشده!"
+    },
+    {
+      "user_id": "USR-105",
+      "display_name": "نیما حسینی (اضطرار کانتر فرودگاه)",
+      "suggested_prompt": "الان کانتر فرودگاهم ۱ ساعت دیگه پروازم هست ولی اسمم تو لیست پرواز نیست!"
+    },
+    {
+      "user_id": "USR-106",
+      "display_name": "زهرا نوری (کنسلی بلیت اتوبوس)",
+      "suggested_prompt": "میخوام بلیت اتوبوس رشت رو کنسل کنم، چقدر جریمه کم میشه؟"
+    },
+    {
+      "user_id": "USR-999",
+      "display_name": "کاربر مهمان (بدون رزرو ثبت‌شده)",
+      "suggested_prompt": "سلام میخوام بلیتم رو کنسل کنم چقدر برمیگرده؟"
+    }
+  ],
+  "bookings": [
+    {
+      "booking_id": "ST-FL-9101",
+      "pnr": "STF101",
+      "user_id": "USR-101",
+      "service_type": "flight",
+      "fare_type": "charter",
+      "supplier_name": "Mahan Air",
+      "total_paid_toman": 4800000,
+      "hours_until_departure": 3.0,
+      "status": "confirmed",
+      "delay_minutes": 150,
+      "involuntary_disruption": true,
+      "duplicate_charge_detected": false,
+      "wallet_refund_settled": false,
+      "payout_to_same_card": true
+    },
+    {
+      "booking_id": "ST-HT-9102",
+      "pnr": "STH102",
+      "user_id": "USR-102",
+      "service_type": "hotel",
+      "fare_type": "flexible",
+      "supplier_name": "Hotel Darvishi Mashhad",
+      "total_paid_toman": 6200000,
+      "hours_until_departure": 4.0,
+      "status": "overbooked",
+      "delay_minutes": 0,
+      "involuntary_disruption": true,
+      "duplicate_charge_detected": false,
+      "wallet_refund_settled": false,
+      "payout_to_same_card": true
+    },
+    {
+      "booking_id": "ST-FL-9103",
+      "pnr": "STF103",
+      "user_id": "USR-103",
+      "service_type": "flight",
+      "fare_type": "system",
+      "supplier_name": "Iran Air",
+      "total_paid_toman": 3500000,
+      "hours_until_departure": 36.0,
+      "status": "cancelled_by_user",
+      "delay_minutes": 0,
+      "involuntary_disruption": false,
+      "duplicate_charge_detected": false,
+      "wallet_refund_settled": true,
+      "payout_to_same_card": true
+    },
+    {
+      "booking_id": "ST-TR-9104",
+      "pnr": "STT104",
+      "user_id": "USR-104",
+      "service_type": "train",
+      "fare_type": "system",
+      "supplier_name": "Raja Rail",
+      "total_paid_toman": 1250000,
+      "hours_until_departure": 18.0,
+      "status": "issued_failed",
+      "delay_minutes": 0,
+      "involuntary_disruption": false,
+      "duplicate_charge_detected": true,
+      "wallet_refund_settled": false,
+      "payout_to_same_card": true
+    },
+    {
+      "booking_id": "ST-FL-9105",
+      "pnr": "STF105",
+      "user_id": "USR-105",
+      "service_type": "flight",
+      "fare_type": "system",
+      "supplier_name": "Aseman Airlines",
+      "total_paid_toman": 5100000,
+      "hours_until_departure": 1.0,
+      "status": "confirmed",
+      "delay_minutes": 0,
+      "involuntary_disruption": false,
+      "duplicate_charge_detected": false,
+      "wallet_refund_settled": false,
+      "payout_to_same_card": true
+    },
+    {
+      "booking_id": "ST-BS-9106",
+      "pnr": "STB106",
+      "user_id": "USR-106",
+      "service_type": "bus",
+      "fare_type": "system",
+      "supplier_name": "Royal Safar Iranian",
+      "total_paid_toman": 800000,
+      "hours_until_departure": 5.0,
+      "status": "confirmed",
+      "delay_minutes": 0,
+      "involuntary_disruption": false,
+      "duplicate_charge_detected": false,
+      "wallet_refund_settled": false,
+      "payout_to_same_card": true
+    }
+  ]
+}

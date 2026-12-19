@@ -9,6 +9,7 @@ services:
       - "5432:5432"
     volumes:
       - ./schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ./data/seed_bookings.sql:/docker-entrypoint-initdb.d/02_seed_bookings.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-snapptrip}"]
       interval: 5s

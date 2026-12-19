@@ -21,6 +21,7 @@ class BookingRepository:
     def __init__(self, bookings: Iterable[BookingSnapshot] = ()) -> None:
         self._by_id: Dict[str, BookingSnapshot] = {}
         self._by_pnr: Dict[str, BookingSnapshot] = {}
+        self._by_user: Dict[str, List[BookingSnapshot]] = {}
         for b in bookings:
             self.add(b)
 
@@ -28,12 +29,26 @@ class BookingRepository:
         self._by_id[booking.booking_id.upper()] = booking
         if booking.pnr:
             self._by_pnr[booking.pnr.upper()] = booking
+        if booking.user_id:
+            uid = booking.user_id.upper()
+            self._by_user.setdefault(uid, []).append(booking)
 
     def find(self, booking_id_or_pnr: str) -> Optional[BookingSnapshot]:
         key = (booking_id_or_pnr or "").strip().upper()
         if not key:
             return None
         return self._by_id.get(key) or self._by_pnr.get(key)
+
+    def list_by_user_id(self, user_id: str) -> List[BookingSnapshot]:
+        uid = (user_id or "").strip().upper()
+        return list(self._by_user.get(uid, []))
+
+    def find_latest_by_user_id(self, user_id: str) -> Optional[BookingSnapshot]:
+        items = self.list_by_user_id(user_id)
+        return items[0] if items else None
+
+    def list_users(self) -> List[str]:
+        return sorted(self._by_user.keys())
 
 
 def _booking_to_dict(b: BookingSnapshot) -> Dict[str, Any]:
@@ -78,13 +93,25 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
         },
     },
     {
+        "name": "get_user_bookings",
+        "description": "Retrieve bookings (flight, hotel, train, bus) associated with a logged-in SnappTrip user_id.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "user_id": {"type": "string", "description": "Authenticated user ID from app/web session"},
+            },
+            "required": ["user_id"],
+        },
+    },
+    {
         "name": "evaluate_ticket_policy",
-        "description": "Run deterministic triage rules on a customer message and optional booking reference.",
+        "description": "Run deterministic triage rules on a customer message and optional booking reference or user_id.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "message_text": {"type": "string", "description": "Customer message in Persian or Finglish"},
                 "booking_id_or_pnr": {"type": "string", "description": "Optional booking ID or PNR"},
+                "user_id": {"type": "string", "description": "Optional authenticated user_id for automatic booking lookup"},
             },
             "required": ["message_text"],
         },
@@ -114,6 +141,7 @@ class SnappTripMCPServer:
         self.policy_store = policy_store or PolicyStore()
         self._handlers: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
             "get_booking": self._tool_get_booking,
+            "get_user_bookings": self._tool_get_user_bookings,
             "get_disruption_status": self._tool_get_disruption_status,
             "calculate_refund": self._tool_calculate_refund,
             "evaluate_ticket_policy": self._tool_evaluate_ticket_policy,
@@ -200,15 +228,27 @@ class SnappTripMCPServer:
             return err
         return {"quote": asdict(calculate_refund(booking))}
 
+    def _tool_get_user_bookings(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        uid = str(args.get("user_id", "") or "").strip()
+        if not uid:
+            return {"error": "user_id is required"}
+        bookings = self.repo.list_by_user_id(uid)
+        return {"user_id": uid, "bookings": [_booking_to_dict(b) for b in bookings]}
+
     def _tool_evaluate_ticket_policy(self, args: Dict[str, Any]) -> Dict[str, Any]:
         msg = str(args.get("message_text", ""))
-        ref = str(args.get("booking_id_or_pnr", "") or "")
+        ref = str(args.get("booking_id_or_pnr", "") or "").strip()
+        uid = str(args.get("user_id", "") or "").strip()
         booking = self.repo.find(ref) if ref else None
+        if booking is None and uid:
+            booking = self.repo.find_latest_by_user_id(uid)
         dec = evaluate_policy(msg, booking)
         return {
             "action": dec.action.value,
             "queue": dec.queue.value,
             "reason_code": dec.reason_code,
+            "resolved_booking_id": booking.booking_id if booking else None,
+            "resolved_service_type": booking.service_type.value if booking else None,
             "required_facts": dec.required_facts,
             "refund_quote": asdict(dec.refund_quote) if dec.refund_quote else None,
         }

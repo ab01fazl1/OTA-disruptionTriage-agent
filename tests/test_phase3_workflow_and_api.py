@@ -120,7 +120,7 @@ class WorkflowAndAPITests(unittest.TestCase):
 
         rpc_code, rpc_out = api.mcp_rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         self.assertEqual(rpc_code, 200)
-        self.assertEqual(len(rpc_out["result"]["tools"]), 5)
+        self.assertEqual(len(rpc_out["result"]["tools"]), 6)
 
 
 if __name__ == "__main__":

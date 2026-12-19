@@ -55,7 +55,14 @@ class MCPServerTests(unittest.TestCase):
         names = {t["name"] for t in list_resp["result"]["tools"]}
         self.assertEqual(
             names,
-            {"get_booking", "get_disruption_status", "calculate_refund", "evaluate_ticket_policy", "search_policies"},
+            {
+                "get_booking",
+                "get_user_bookings",
+                "get_disruption_status",
+                "calculate_refund",
+                "evaluate_ticket_policy",
+                "search_policies",
+            },
         )
 
     def test_rpc_calculate_refund_by_pnr(self) -> None:
