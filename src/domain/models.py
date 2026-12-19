@@ -62,6 +62,7 @@ class BookingSnapshot:
     duplicate_charge_detected: bool = False
     wallet_refund_settled: bool = False
     payout_to_same_card: Optional[bool] = None
+    user_id: Optional[str] = None
 
 
 @dataclass(frozen=True)

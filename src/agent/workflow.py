@@ -147,17 +147,19 @@ class TriageWorkflow:
         ticket_id: str,
         message_text: str,
         booking_id_or_pnr: Optional[str] = None,
+        user_id: Optional[str] = None,
     ) -> TriageResult:
         t0 = time.perf_counter()
         trace_id = f"tr-{uuid.uuid4().hex[:12]}"
         mcp_calls: List[str] = []
         cache_hit = False
 
-        # 1. Extract booking ref if caller didn't pass one
+        # 1. Extract booking ref if caller didn't pass one (or resolve via authenticated user_id)
+        uid = (user_id or "").strip().upper() or None
         ref = (booking_id_or_pnr or "").strip().upper() or extract_booking_ref(message_text)
 
         # 2. Deterministic policy evaluation via MCP (with optional TTL cache)
-        pol_key = f"pol:{ref or 'NONE'}:{_short_hash(message_text)}"
+        pol_key = f"pol:{ref or 'NONE'}:{uid or 'ANON'}:{_short_hash(message_text)}"
         policy_raw = self.cache.get(pol_key) if self.cache is not None else None
         if policy_raw is not None:
             cache_hit = True
@@ -165,10 +167,16 @@ class TriageWorkflow:
             mcp_calls.append("evaluate_ticket_policy")
             policy_raw = self.mcp.call_tool(
                 "evaluate_ticket_policy",
-                {"message_text": message_text, "booking_id_or_pnr": ref or ""},
+                {
+                    "message_text": message_text,
+                    "booking_id_or_pnr": ref or "",
+                    "user_id": uid or "",
+                },
             )
             if self.cache is not None:
                 self.cache.set(pol_key, policy_raw, ttl_s=self.policy_cache_ttl_s)
+        if not ref and policy_raw.get("resolved_booking_id"):
+            ref = str(policy_raw["resolved_booking_id"]).upper()
         decision = _reconstruct_decision(policy_raw)
 
         # 3. Grounded Persian policy RAG via MCP (with optional TTL cache)
