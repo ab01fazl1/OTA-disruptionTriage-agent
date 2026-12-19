@@ -98,7 +98,7 @@ def verify_reply(reply_text: str, decision: PolicyDecision) -> GuardrailResult:
             violations.append(f"ungrounded_toman_amount:{invented[0]}")
 
     # 2. Action-specific safety checks
-    if decision.action == TriageAction.NEED_INFO:
+    if decision.action == TriageAction.NEED_INFO and decision.reason_code != "greeting_awaiting_issue":
         if not _ASK_BOOKING_RE.search(normalize_persian(text)):
             violations.append("need_info_must_request_booking_id_or_pnr")
 
