@@ -65,6 +65,7 @@ class TriageResult:
     tokens_out: int = 0
     cost_usd: float = 0.0
     latency_ms: int = 0
+    execution_trace: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -89,6 +90,7 @@ class TriageResult:
             "tokens_out": self.tokens_out,
             "cost_usd": self.cost_usd,
             "latency_ms": self.latency_ms,
+            "execution_trace": self.execution_trace,
         }
 
 
@@ -152,45 +154,79 @@ class TriageWorkflow:
         t0 = time.perf_counter()
         trace_id = f"tr-{uuid.uuid4().hex[:12]}"
         mcp_calls: List[str] = []
+        execution_trace: List[Dict[str, Any]] = []
         cache_hit = False
 
         # 1. Extract booking ref if caller didn't pass one (or resolve via authenticated user_id)
+        s1_t0 = time.perf_counter()
         uid = (user_id or "").strip().upper() or None
         ref = (booking_id_or_pnr or "").strip().upper() or extract_booking_ref(message_text)
+        execution_trace.append({
+            "step": "1. Extract Booking Reference",
+            "component": "workflow.extract_booking_ref",
+            "status": "ok",
+            "duration_ms": int((time.perf_counter() - s1_t0) * 1000),
+            "input": {"user_id": uid, "booking_id_or_pnr": booking_id_or_pnr, "message_text": message_text},
+            "output": {"extracted_booking_ref": ref},
+        })
 
         # 2. Deterministic policy evaluation via MCP (with optional TTL cache)
+        s2_t0 = time.perf_counter()
         pol_key = f"pol:{ref or 'NONE'}:{uid or 'ANON'}:{_short_hash(message_text)}"
+        pol_args = {
+            "message_text": message_text,
+            "booking_id_or_pnr": ref or "",
+            "user_id": uid or "",
+        }
         policy_raw = self.cache.get(pol_key) if self.cache is not None else None
-        if policy_raw is not None:
+        pol_cached = policy_raw is not None
+        if pol_cached:
             cache_hit = True
         else:
             mcp_calls.append("evaluate_ticket_policy")
-            policy_raw = self.mcp.call_tool(
-                "evaluate_ticket_policy",
-                {
-                    "message_text": message_text,
-                    "booking_id_or_pnr": ref or "",
-                    "user_id": uid or "",
-                },
-            )
+            policy_raw = self.mcp.call_tool("evaluate_ticket_policy", pol_args)
             if self.cache is not None:
                 self.cache.set(pol_key, policy_raw, ttl_s=self.policy_cache_ttl_s)
         if not ref and policy_raw.get("resolved_booking_id"):
             ref = str(policy_raw["resolved_booking_id"]).upper()
         decision = _reconstruct_decision(policy_raw)
+        execution_trace.append({
+            "step": "2. Deterministic Policy Engine (MCP)",
+            "component": "mcp:evaluate_ticket_policy",
+            "status": "cached" if pol_cached else "ok",
+            "duration_ms": int((time.perf_counter() - s2_t0) * 1000),
+            "input": pol_args,
+            "output": policy_raw,
+        })
 
         # 3. Grounded Persian policy RAG via MCP (with optional TTL cache)
+        s3_t0 = time.perf_counter()
         rag_key = f"rag:{_short_hash(message_text)}"
+        rag_args = {"query": message_text, "top_k": 2}
         rag_raw = self.cache.get(rag_key) if self.cache is not None else None
-        if rag_raw is not None:
+        rag_cached = rag_raw is not None
+        if rag_cached:
             cache_hit = True
         else:
             mcp_calls.append("search_policies")
-            rag_raw = self.mcp.call_tool("search_policies", {"query": message_text, "top_k": 2})
+            rag_raw = self.mcp.call_tool("search_policies", rag_args)
             if self.cache is not None:
                 self.cache.set(rag_key, rag_raw, ttl_s=self.rag_cache_ttl_s)
         policy_hits = rag_raw.get("hits") or []
         policy_doc_ids = [h["doc_id"] for h in policy_hits]
+        execution_trace.append({
+            "step": "3. Persian Policy RAG (MCP)",
+            "component": "mcp:search_policies",
+            "status": "cached" if rag_cached else "ok",
+            "duration_ms": int((time.perf_counter() - s3_t0) * 1000),
+            "input": rag_args,
+            "output": {
+                "hits": [
+                    {"doc_id": h["doc_id"], "title": h["title"], "score": h.get("score")}
+                    for h in policy_hits
+                ]
+            },
+        })
 
         # 4. Bounded LLM drafting + Output Guardrail repair loop
         context_payload = {
@@ -219,6 +255,7 @@ class TriageWorkflow:
 
         for attempt in range(1, self.max_draft_attempts + 1):
             attempts = attempt
+            llm_t0 = time.perf_counter()
             try:
                 resp = self.llm.chat(messages, temperature=0.0, max_tokens=350)
                 draft = resp.content
@@ -226,12 +263,53 @@ class TriageWorkflow:
                 tokens_in += resp.tokens_in
                 tokens_out += resp.tokens_out
                 cost_usd = round(cost_usd + resp.cost_usd, 6)
+                execution_trace.append({
+                    "step": f"4.{attempt} LLM Draft (Attempt {attempt}/{self.max_draft_attempts})",
+                    "component": f"llm:{model_name}",
+                    "status": "ok",
+                    "duration_ms": int((time.perf_counter() - llm_t0) * 1000),
+                    "input": {
+                        "prompt_mode": "initial" if attempt == 1 else "guardrail_repair",
+                        "repair_feedback": None if attempt == 1 else last_violations,
+                        "message_count": len(messages),
+                    },
+                    "output": {
+                        "raw_draft_fa": draft,
+                        "tokens_in": resp.tokens_in,
+                        "tokens_out": resp.tokens_out,
+                    },
+                })
             except Exception as exc:
                 last_violations = [f"llm_error:{exc}"]
                 passed = False
+                execution_trace.append({
+                    "step": f"4.{attempt} LLM Draft (Attempt {attempt}/{self.max_draft_attempts})",
+                    "component": f"llm:{model_name}",
+                    "status": "error",
+                    "duration_ms": int((time.perf_counter() - llm_t0) * 1000),
+                    "input": {"prompt_mode": "initial" if attempt == 1 else "guardrail_repair"},
+                    "output": {"error": str(exc)},
+                })
                 break
 
+            g_t0 = time.perf_counter()
             g_res = verify_reply(draft, decision)
+            execution_trace.append({
+                "step": f"5.{attempt} Output Guardrail Check (Attempt {attempt})",
+                "component": "guardrails.verify_reply",
+                "status": "ok" if g_res.passed else "fail",
+                "duration_ms": int((time.perf_counter() - g_t0) * 1000),
+                "input": {
+                    "expected_action": decision.action.value,
+                    "expected_refund_toman": decision.refund_quote.refund_toman if decision.refund_quote else None,
+                    "expected_penalty_percent": decision.refund_quote.penalty_percent if decision.refund_quote else None,
+                    "draft_checked": draft,
+                },
+                "output": {
+                    "passed": g_res.passed,
+                    "violations": list(g_res.violations),
+                },
+            })
             if g_res.passed:
                 passed = True
                 last_violations = []
@@ -257,6 +335,21 @@ class TriageWorkflow:
             if final_action == TriageAction.AUTO_REPLY:
                 final_action = TriageAction.ESCALATE
                 final_queue = EscalationQueue.OPS_URGENT
+            execution_trace.append({
+                "step": "6. Fail-Safe Escalation Fallback",
+                "component": "workflow.fail_safe_escalate",
+                "status": "warn",
+                "duration_ms": 0,
+                "input": {
+                    "policy_action": decision.action.value,
+                    "unresolved_violations": last_violations,
+                },
+                "output": {
+                    "final_action": final_action.value,
+                    "final_queue": final_queue.value,
+                    "safe_reply_fa": draft,
+                },
+            })
 
         latency_ms = int((time.perf_counter() - t0) * 1000)
         result = TriageResult(
@@ -281,6 +374,7 @@ class TriageWorkflow:
             tokens_out=tokens_out,
             cost_usd=cost_usd,
             latency_ms=latency_ms,
+            execution_trace=execution_trace,
         )
 
         # 6. Emit structured telemetry (isolated so observability never breaks customer traffic)

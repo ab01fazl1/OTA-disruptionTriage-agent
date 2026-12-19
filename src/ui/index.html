@@ -1,12 +1,12 @@
 <!DOCTYPE html>
-<html lang="fa" dir="rtl">
+<html lang="fa">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>پشتیبانی آنلاین اسنپ‌تریپ | Disruption & Refund Agent</title>
   <style>
     :root {
-      --bg: #f4f6f8;
+      --bg: #eef2f6;
       --card: #ffffff;
       --primary: #00a65a;
       --primary-dark: #008749;
@@ -15,8 +15,14 @@
       --muted: #64748b;
       --user-bubble: #dcfce7;
       --bot-bubble: #f8fafc;
-      --warn: #b45309;
-      --danger: #b91c1c;
+      --ok-bg: #dcfce7;
+      --ok-fg: #166534;
+      --warn-bg: #fef3c7;
+      --warn-fg: #b45309;
+      --fail-bg: #fee2e2;
+      --fail-fg: #b91c1c;
+      --info-bg: #e0f2fe;
+      --info-fg: #0369a1;
     }
     * { box-sizing: border-box; }
     body {
@@ -24,48 +30,178 @@
       font-family: -apple-system, BlinkMacSystemFont, "Vazirmatn", "Segoe UI", Tahoma, sans-serif;
       background: var(--bg);
       color: var(--text);
-      display: flex;
-      justify-content: center;
-      min-height: 100vh;
-      padding: 20px 12px;
+      height: 100vh;
+      overflow: hidden;
+      padding: 14px;
     }
-    .app {
-      width: 100%;
-      max-width: 820px;
+    /* LTR split grid: Details/Inspector on the LEFT, Customer Chat on the RIGHT */
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(380px, 47%) minmax(420px, 53%);
+      gap: 14px;
+      height: calc(100vh - 28px);
+      max-width: 1480px;
+      margin: 0 auto;
+      direction: ltr;
+    }
+    @media (max-width: 960px) {
+      body { overflow: auto; height: auto; }
+      .workspace { grid-template-columns: 1fr; height: auto; }
+      .panel { height: 75vh; }
+    }
+    .panel {
       background: var(--card);
       border: 1px solid var(--border);
-      border-radius: 16px;
-      box-shadow: 0 8px 28px rgba(15, 23, 42, 0.06);
+      border-radius: 14px;
+      box-shadow: 0 6px 24px rgba(15, 23, 42, 0.06);
       display: flex;
       flex-direction: column;
       overflow: hidden;
-      height: calc(100vh - 40px);
-      max-height: 860px;
+      min-height: 0;
     }
-    header {
-      background: var(--primary);
-      color: #fff;
-      padding: 14px 20px;
+    /* LEFT PANEL: Execution Trace & Details */
+    .inspector-header {
+      background: #0f172a;
+      color: #f8fafc;
+      padding: 14px 18px;
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 10px;
+    }
+    .inspector-header h2 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+    }
+    .inspector-sub {
+      font-size: 11px;
+      color: #94a3b8;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .inspector-summary {
+      padding: 12px 16px;
+      background: #f8fafc;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .inspector-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
       gap: 12px;
+    }
+    .empty-inspector {
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.6;
+      padding: 24px 12px;
+      text-align: center;
+    }
+    .step-card {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      background: #fff;
+    }
+    .step-head {
+      padding: 9px 12px;
+      background: #f8fafc;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
       flex-wrap: wrap;
     }
-    header h1 {
+    .step-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #0f172a;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .step-comp {
+      font-size: 11px;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .step-io {
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .io-block-label {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: var(--muted);
+      margin-bottom: 3px;
+    }
+    pre.io-json {
       margin: 0;
-      font-size: 16px;
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 9px 11px;
+      border-radius: 8px;
+      font-size: 11.5px;
+      line-height: 1.5;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      max-height: 220px;
+      overflow-y: auto;
+    }
+    .badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .badge.ok { background: var(--ok-bg); color: var(--ok-fg); }
+    .badge.warn, .badge.cached { background: var(--warn-bg); color: var(--warn-fg); }
+    .badge.fail, .badge.error { background: var(--fail-bg); color: var(--fail-fg); }
+    .badge.neutral { background: #e2e8f0; color: #334155; }
+
+    /* RIGHT PANEL: Customer Support Chat (RTL) */
+    .chat-panel {
+      direction: rtl;
+    }
+    .chat-header {
+      background: var(--primary);
+      color: #fff;
+      padding: 14px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .chat-header h1 {
+      margin: 0;
+      font-size: 15px;
       font-weight: 700;
     }
     .status-pill {
-      font-size: 12px;
-      background: rgba(255,255,255,0.18);
+      font-size: 11.5px;
+      background: rgba(255, 255, 255, 0.18);
       padding: 4px 10px;
       border-radius: 999px;
       direction: ltr;
     }
     .session-bar {
-      padding: 12px 20px;
+      padding: 11px 16px;
       background: #f8fafc;
       border-bottom: 1px solid var(--border);
       display: flex;
@@ -75,18 +211,18 @@
     .session-row {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
       flex-wrap: wrap;
     }
     .session-row label {
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 600;
       color: var(--muted);
     }
     select {
       flex: 1;
-      min-width: 240px;
-      padding: 8px 10px;
+      min-width: 220px;
+      padding: 7px 10px;
       border-radius: 8px;
       border: 1px solid var(--border);
       font-size: 13px;
@@ -98,8 +234,8 @@
       color: #334155;
       background: #fff;
       border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 8px 12px;
+      border-radius: 9px;
+      padding: 7px 11px;
       display: flex;
       justify-content: space-between;
       gap: 8px;
@@ -107,7 +243,7 @@
     }
     .booking-card code {
       background: #f1f5f9;
-      padding: 2px 6px;
+      padding: 1px 6px;
       border-radius: 4px;
       direction: ltr;
       display: inline-block;
@@ -115,18 +251,19 @@
     .chat-log {
       flex: 1;
       overflow-y: auto;
-      padding: 18px 20px;
+      padding: 16px 18px;
       display: flex;
       flex-direction: column;
-      gap: 14px;
+      gap: 12px;
     }
     .msg {
-      max-width: 82%;
+      max-width: 86%;
       padding: 11px 14px;
       border-radius: 14px;
       line-height: 1.7;
       font-size: 14px;
       white-space: pre-wrap;
+      transition: border-color 0.15s, box-shadow 0.15s;
     }
     .msg.user {
       align-self: flex-start;
@@ -136,34 +273,37 @@
     .msg.bot {
       align-self: flex-end;
       background: var(--bot-bubble);
-      border: 1px solid var(--border);
+      border: 1.5px solid var(--border);
       border-bottom-left-radius: 4px;
+    }
+    .msg.bot.clickable {
+      cursor: pointer;
+    }
+    .msg.bot.selected {
+      border-color: #0f172a;
+      box-shadow: 0 0 0 2px rgba(15, 23, 42, 0.12);
     }
     .meta {
       margin-top: 8px;
-      padding-top: 8px;
+      padding-top: 7px;
       border-top: 1px dashed var(--border);
       font-size: 11px;
-      color: var(--muted);
       direction: ltr;
       text-align: left;
       display: flex;
       flex-wrap: wrap;
-      gap: 6px;
+      gap: 5px;
+      align-items: center;
     }
-    .tag {
-      background: #e2e8f0;
-      color: #1e293b;
-      padding: 2px 7px;
-      border-radius: 6px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    .inspect-hint {
+      margin-left: auto;
+      font-size: 10.5px;
+      color: var(--info-fg);
+      font-weight: 600;
     }
-    .tag.ok { background: #dcfce7; color: #166534; }
-    .tag.warn { background: #fef3c7; color: var(--warn); }
-    .tag.danger { background: #fee2e2; color: var(--danger); }
     .composer {
       border-top: 1px solid var(--border);
-      padding: 12px 16px;
+      padding: 11px 14px;
       background: #fff;
       display: flex;
       flex-direction: column;
@@ -171,7 +311,7 @@
     }
     .quick-row {
       display: flex;
-      gap: 8px;
+      gap: 6px;
       flex-wrap: wrap;
     }
     .chip {
@@ -190,7 +330,7 @@
     }
     input[type="text"] {
       flex: 1;
-      padding: 11px 14px;
+      padding: 10px 13px;
       border-radius: 10px;
       border: 1px solid var(--border);
       font-size: 14px;
@@ -202,7 +342,7 @@
       color: #fff;
       border: none;
       border-radius: 10px;
-      padding: 0 20px;
+      padding: 0 18px;
       font-size: 14px;
       font-weight: 600;
       cursor: pointer;
@@ -212,31 +352,51 @@
   </style>
 </head>
 <body>
-  <div class="app">
-    <header>
-      <h1>پشتیبانی آنلاین اسنپ‌تریپ</h1>
-      <div class="status-pill" id="statusPill">connecting...</div>
-    </header>
-
-    <div class="session-bar">
-      <div class="session-row">
-        <label for="userSelect">کاربر واردشده (user_id):</label>
-        <select id="userSelect"></select>
+  <div class="workspace">
+    <!-- LEFT: Execution Log & Step-by-Step Process Inspector -->
+    <section class="panel" id="inspectorPanel">
+      <div class="inspector-header">
+        <h2>Execution Trace &amp; Process Inspector</h2>
+        <div class="inspector-sub" id="traceIdLabel">No message selected</div>
       </div>
-      <div class="booking-card" id="bookingCard">در حال بررسی رزروهای فعال کاربر...</div>
-    </div>
+      <div class="inspector-summary" id="inspectorSummary">
+        <span class="badge neutral">Click any agent reply on the right to inspect its full trace</span>
+      </div>
+      <div class="inspector-body" id="inspectorBody">
+        <div class="empty-inspector">
+          Send a message in the chat panel on the right.<br /><br />
+          Every step executed by the agent — booking resolution, MCP policy evaluation, Persian RAG hits, raw LLM drafts (Attempt 1 &amp; 2), Output Guardrail violations, and fail-safe fallback — will appear here with exact inputs and outputs.
+        </div>
+      </div>
+    </section>
 
-    <div class="chat-log" id="chatLog">
-      <div class="msg bot">سلام! به پشتیبانی اسنپ‌تریپ خوش آمدید. مشکل پرواز، هتل، قطار یا اتوبوس خود را بنویسید تا رزرو شما به‌صورت خودکار بررسی شود.</div>
-    </div>
+    <!-- RIGHT: Customer Support Chat -->
+    <section class="panel chat-panel">
+      <div class="chat-header">
+        <h1>پشتیبانی آنلاین اسنپ‌تریپ</h1>
+        <div class="status-pill" id="statusPill">connecting...</div>
+      </div>
 
-    <div class="composer">
-      <div class="quick-row" id="quickRow"></div>
-      <form class="input-row" id="chatForm">
-        <input id="msgInput" type="text" placeholder="پیام خود را به فارسی یا فینگلیش بنویسید..." autocomplete="off" required />
-        <button class="send" id="sendBtn" type="submit">ارسال</button>
-      </form>
-    </div>
+      <div class="session-bar">
+        <div class="session-row">
+          <label for="userSelect">کاربر واردشده (user_id):</label>
+          <select id="userSelect"></select>
+        </div>
+        <div class="booking-card" id="bookingCard">در حال بررسی رزروهای فعال کاربر...</div>
+      </div>
+
+      <div class="chat-log" id="chatLog">
+        <div class="msg bot">سلام! به پشتیبانی اسنپ‌تریپ خوش آمدید. مشکل پرواز، هتل، قطار یا اتوبوس خود را بنویسید تا رزرو شما به‌صورت خودکار بررسی شود.</div>
+      </div>
+
+      <div class="composer">
+        <div class="quick-row" id="quickRow"></div>
+        <form class="input-row" id="chatForm">
+          <input id="msgInput" type="text" placeholder="پیام خود را به فارسی یا فینگلیش بنویسید..." autocomplete="off" required />
+          <button class="send" id="sendBtn" type="submit">ارسال</button>
+        </form>
+      </div>
+    </section>
   </div>
 
   <script>
@@ -249,38 +409,123 @@
     const msgInput = document.getElementById("msgInput");
     const sendBtn = document.getElementById("sendBtn");
 
+    const traceIdLabel = document.getElementById("traceIdLabel");
+    const inspectorSummary = document.getElementById("inspectorSummary");
+    const inspectorBody = document.getElementById("inspectorBody");
+
     let usersCache = [];
+    let selectedMsgEl = null;
+
+    function badge(text, cls = "neutral") {
+      const span = document.createElement("span");
+      span.className = "badge " + cls;
+      span.textContent = text;
+      return span;
+    }
+
+    function renderInspector(data, msgEl) {
+      if (selectedMsgEl) selectedMsgEl.classList.remove("selected");
+      selectedMsgEl = msgEl;
+      if (selectedMsgEl) selectedMsgEl.classList.add("selected");
+
+      traceIdLabel.textContent = `${data.ticket_id} • ${data.trace_id} • ${data.latency_ms}ms`;
+      inspectorSummary.innerHTML = "";
+
+      const actionCls = data.action === "auto_reply" ? "ok" : (data.action === "need_info" ? "warn" : "fail");
+      inspectorSummary.appendChild(badge(`action=${data.action}`, actionCls));
+      inspectorSummary.appendChild(badge(`queue=${data.queue}`, data.queue === "none" ? "neutral" : "fail"));
+      inspectorSummary.appendChild(badge(`booking=${data.booking_ref || "none"}`, "neutral"));
+      if (data.refund_toman !== null && data.refund_toman !== undefined) {
+        inspectorSummary.appendChild(badge(`refund=${Number(data.refund_toman).toLocaleString()} T`, "ok"));
+        inspectorSummary.appendChild(badge(`penalty=${data.penalty_percent}%`, "neutral"));
+      }
+      inspectorSummary.appendChild(badge(`guardrail=${data.guardrail_passed ? "PASS" : "FAIL"}`, data.guardrail_passed ? "ok" : "fail"));
+      inspectorSummary.appendChild(badge(`attempts=${data.attempts}`, data.attempts > 1 ? "warn" : "neutral"));
+      inspectorSummary.appendChild(badge(`model=${data.model}`, "neutral"));
+      inspectorSummary.appendChild(badge(`tokens=${data.tokens_in}/${data.tokens_out}`, "neutral"));
+
+      inspectorBody.innerHTML = "";
+      const steps = data.execution_trace || [];
+      if (steps.length === 0) {
+        inspectorBody.innerHTML = `<div class="empty-inspector">No execution trace returned by server.</div>`;
+        return;
+      }
+
+      for (const s of steps) {
+        const card = document.createElement("div");
+        card.className = "step-card";
+
+        const head = document.createElement("div");
+        head.className = "step-head";
+
+        const title = document.createElement("div");
+        title.className = "step-title";
+        title.appendChild(badge((s.status || "ok").toUpperCase(), s.status || "ok"));
+        const nameSpan = document.createElement("span");
+        nameSpan.textContent = s.step;
+        title.appendChild(nameSpan);
+
+        const rightInfo = document.createElement("div");
+        rightInfo.className = "step-comp";
+        rightInfo.textContent = `${s.component} • ${s.duration_ms}ms`;
+
+        head.appendChild(title);
+        head.appendChild(rightInfo);
+        card.appendChild(head);
+
+        const io = document.createElement("div");
+        io.className = "step-io";
+
+        const inLabel = document.createElement("div");
+        inLabel.className = "io-block-label";
+        inLabel.textContent = "Input";
+        const inPre = document.createElement("pre");
+        inPre.className = "io-json";
+        inPre.textContent = JSON.stringify(s.input, null, 2);
+
+        const outLabel = document.createElement("div");
+        outLabel.className = "io-block-label";
+        outLabel.textContent = "Output";
+        const outPre = document.createElement("pre");
+        outPre.className = "io-json";
+        outPre.textContent = JSON.stringify(s.output, null, 2);
+
+        io.appendChild(inLabel);
+        io.appendChild(inPre);
+        io.appendChild(outLabel);
+        io.appendChild(outPre);
+        card.appendChild(io);
+
+        inspectorBody.appendChild(card);
+      }
+    }
 
     function appendMessage(role, text, meta) {
       const div = document.createElement("div");
-      div.className = "msg " + role;
+      div.className = "msg " + role + (meta ? " clickable" : "");
       div.textContent = text;
       if (meta) {
         const m = document.createElement("div");
         m.className = "meta";
-        const actionCls = meta.action === "auto_reply" ? "ok" : (meta.action === "need_info" ? "warn" : "danger");
-        const tags = [
-          { txt: `action=${meta.action}`, cls: actionCls },
-          { txt: `queue=${meta.queue}`, cls: meta.queue === "none" ? "" : "danger" },
-          { txt: `booking=${meta.booking_ref || "none"}`, cls: "" },
-        ];
-        if (meta.refund_toman !== null && meta.refund_toman !== undefined) {
-          tags.push({ txt: `refund=${Number(meta.refund_toman).toLocaleString()} T`, cls: "ok" });
-          tags.push({ txt: `penalty=${meta.penalty_percent}%`, cls: "" });
-        }
-        tags.push({ txt: `guardrail=${meta.guardrail_passed ? "PASS" : "FAIL"}`, cls: meta.guardrail_passed ? "ok" : "danger" });
-        tags.push({ txt: `attempts=${meta.attempts}`, cls: meta.attempts > 1 ? "warn" : "" });
-        tags.push({ txt: `${meta.latency_ms}ms`, cls: "" });
-        for (const t of tags) {
-          const span = document.createElement("span");
-          span.className = "tag " + t.cls;
-          span.textContent = t.txt;
-          m.appendChild(span);
-        }
+        const actionCls = meta.action === "auto_reply" ? "ok" : (meta.action === "need_info" ? "warn" : "fail");
+        m.appendChild(badge(`action=${meta.action}`, actionCls));
+        m.appendChild(badge(`guardrail=${meta.guardrail_passed ? "PASS" : "FAIL"}`, meta.guardrail_passed ? "ok" : "fail"));
+        m.appendChild(badge(`attempts=${meta.attempts}`, meta.attempts > 1 ? "warn" : "neutral"));
+        m.appendChild(badge(`${meta.latency_ms}ms`, "neutral"));
+
+        const hint = document.createElement("span");
+        hint.className = "inspect-hint";
+        hint.textContent = "← View trace";
+        m.appendChild(hint);
+
         div.appendChild(m);
+        div.addEventListener("click", () => renderInspector(meta, div));
       }
       chatLog.appendChild(div);
       chatLog.scrollTop = chatLog.scrollHeight;
+      if (meta) {
+        renderInspector(meta, div);
+      }
     }
 
     async function loadUserContext(userId) {
