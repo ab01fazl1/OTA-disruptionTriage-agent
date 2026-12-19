@@ -38,7 +38,8 @@ SYSTEM_PROMPT = (
     "- هرگز مبلغ تومانی یا درصد جریمه‌ای خارج از خروجی ابزارها ننویس.\n"
     "- در وضعیت escalate برای هتل اوربوک‌شده، هیچ هتل جایگزین مشخصی را تضمین نکن.\n"
     "- در وضعیت escalate مالی، وعده واریز آنی بانکی نده.\n"
-    "- در وضعیت need_info، محترمانه کد پیگیری یا شماره رزرو (PNR) را از کاربر بخواه."
+    "- اگر reason_code برابر greeting_awaiting_issue باشد، کاربر هنوز مشکلی مطرح نکرده است؛ فقط محترمانه احوالپرسی کن و بپرس چه کمکی می‌توانی بکنی (هیچ اشاره‌ای به وضعیت رزرو، کنسلی یا مبلغ نکن).\n"
+    "- در سایر وضعیت‌های need_info، محترمانه کد پیگیری یا شماره رزرو (PNR) را از کاربر بخواه."
 )
 
 
@@ -112,6 +113,8 @@ def _reconstruct_decision(tool_payload: Dict[str, Any]) -> PolicyDecision:
 
 
 def _safe_fallback_reply(decision: PolicyDecision) -> str:
+    if decision.reason_code == "greeting_awaiting_issue":
+        return "سلام! خوش آمدید. چطور می‌توانم در مورد رزرو پرواز، هتل، قطار یا اتوبوس به شما کمک کنم؟"
     if decision.action == TriageAction.NEED_INFO:
         return "سلام. برای بررسی دقیق وضعیت رزرو شما، لطفاً کد پیگیری یا شماره رزرو (PNR) خود را ارسال کنید."
     if decision.queue == EscalationQueue.FRAUD_OR_SECURITY:
@@ -281,50 +284,63 @@ class TriageWorkflow:
             ref = str(policy_raw["resolved_booking_id"]).upper()
         decision = _reconstruct_decision(policy_raw)
 
-        # 3. Grounded Persian policy RAG via MCP (with optional TTL cache)
+        # 3. Grounded Persian policy RAG via MCP (skip when user only sent a greeting)
         s3_t0 = time.perf_counter()
-        rag_key = f"rag:{_short_hash(message_text)}"
-        rag_args = {"query": message_text, "top_k": 2}
-        rag_raw = self.cache.get(rag_key) if self.cache is not None else None
-        rag_cached = rag_raw is not None
-        if self.cache is not None:
+        if decision.reason_code == "greeting_awaiting_issue":
+            rag_raw = {"hits": []}
             _add_trace(
-                step="Policy RAG Cache Lookup",
-                function="src.ops.cache.TTLCache.get()",
-                category="cache",
-                description="Checked TTL cache for previously retrieved Persian policy documents.",
-                status="hit" if rag_cached else "miss",
-                step_t0=s3_t0,
-                inp={"cache_key": rag_key, "ttl_s": self.rag_cache_ttl_s},
-                output={"cache_hit": rag_cached},
-            )
-        if rag_cached:
-            cache_hit = True
-        else:
-            rag_t0 = time.perf_counter()
-            from src.rag.policy_store import tokenize as _rag_tokenize
-
-            norm_q = normalize_persian(message_text)
-            expanded_tokens = _rag_tokenize(message_text)
-            mcp_calls.append("search_policies")
-            rag_raw = self.mcp.call_tool("search_policies", rag_args)
-            if self.cache is not None:
-                self.cache.set(rag_key, rag_raw, ttl_s=self.rag_cache_ttl_s)
-            _add_trace(
-                step="Persian/Finglish Policy RAG (MCP)",
-                function="mcp:search_policies -> src.rag.policy_store.PolicyStore.search()",
+                step="Policy RAG Skipped (Greeting Only)",
+                function="src.agent.workflow.skip_rag_for_greeting()",
                 category="rag",
-                description="Normalized Persian/Arabic variants & Finglish synonyms, then scored and retrieved top-2 policy docs.",
+                description="Customer only greeted without stating an issue; skipped policy retrieval so the LLM doesn't volunteer unrelated booking details.",
                 status="ok",
-                step_t0=rag_t0,
-                inp={
-                    "raw_query": message_text,
-                    "normalized_query": norm_q,
-                    "expanded_tokens_sample": expanded_tokens[:16],
-                    "top_k": 2,
-                },
-                output=rag_raw,
+                step_t0=s3_t0,
+                inp={"reason_code": decision.reason_code},
+                output={"hits": []},
             )
+        else:
+            rag_key = f"rag:{_short_hash(message_text)}"
+            rag_args = {"query": message_text, "top_k": 2}
+            rag_raw = self.cache.get(rag_key) if self.cache is not None else None
+            rag_cached = rag_raw is not None
+            if self.cache is not None:
+                _add_trace(
+                    step="Policy RAG Cache Lookup",
+                    function="src.ops.cache.TTLCache.get()",
+                    category="cache",
+                    description="Checked TTL cache for previously retrieved Persian policy documents.",
+                    status="hit" if rag_cached else "miss",
+                    step_t0=s3_t0,
+                    inp={"cache_key": rag_key, "ttl_s": self.rag_cache_ttl_s},
+                    output={"cache_hit": rag_cached},
+                )
+            if rag_cached:
+                cache_hit = True
+            else:
+                rag_t0 = time.perf_counter()
+                from src.rag.policy_store import tokenize as _rag_tokenize
+
+                norm_q = normalize_persian(message_text)
+                expanded_tokens = _rag_tokenize(message_text)
+                mcp_calls.append("search_policies")
+                rag_raw = self.mcp.call_tool("search_policies", rag_args)
+                if self.cache is not None:
+                    self.cache.set(rag_key, rag_raw, ttl_s=self.rag_cache_ttl_s)
+                _add_trace(
+                    step="Persian/Finglish Policy RAG (MCP)",
+                    function="mcp:search_policies -> src.rag.policy_store.PolicyStore.search()",
+                    category="rag",
+                    description="Normalized Persian/Arabic variants & Finglish synonyms, then scored and retrieved top-2 policy docs.",
+                    status="ok",
+                    step_t0=rag_t0,
+                    inp={
+                        "raw_query": message_text,
+                        "normalized_query": norm_q,
+                        "expanded_tokens_sample": expanded_tokens[:16],
+                        "top_k": 2,
+                    },
+                    output=rag_raw,
+                )
         policy_hits = rag_raw.get("hits") or []
         policy_doc_ids = [h["doc_id"] for h in policy_hits]
 

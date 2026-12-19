@@ -178,6 +178,28 @@ class TestPostgresAndChatUI(unittest.TestCase):
         self.assertFalse(guardrail_steps[0]["output"]["passed"])
         self.assertIn(9999999, guardrail_steps[0]["output"]["extracted_integers"])
 
+    def test_greeting_only_message_does_not_triage_booking_issue(self) -> None:
+        from src.llm.client import ScriptedLLM
+
+        _, bookings = load_seed_catalog()
+        for greeting in ("hello", "Hi!", "سلام", "سلام وقت بخیر"):
+            wf_g = TriageWorkflow(
+                mcp_server=SnappTripMCPServer(BookingRepository(bookings)),
+                llm_client=ScriptedLLM([
+                    "سلام! وقت بخیر. چطور می‌توانم در مورد سفر یا رزروتان کمکتان کنم؟",
+                ]),
+            )
+            code, payload = TriageAPIService(wf_g).triage_ticket({
+                "user_id": "USR-103",
+                "message_text": greeting,
+            })
+            self.assertEqual(code, 200)
+            self.assertEqual(payload["action"], TriageAction.NEED_INFO.value)
+            self.assertEqual(payload["reason_code"], "greeting_awaiting_issue")
+            self.assertIsNone(payload["refund_toman"])
+            self.assertTrue(payload["guardrail_passed"])
+            self.assertEqual(payload["policy_doc_ids"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -50,6 +50,20 @@ _AIRPORT_COUNTER_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
+_GREETING_ONLY_RE = re.compile(
+    r"^(?:"
+    r"hi|hello|hey|yo|greetings|good\s+(?:morning|afternoon|evening)|"
+    r"help|support|"
+    r"salam|slm|dorood|dorud|khaste\s+nabashid|vaght\s+bekheir|bebakhshid|"
+    r"سلام|درود|علیکم|وقت\s*بخیر|صبح\s*بخیر|عصر\s*بخیر|شب\s*بخیر|"
+    r"خسته\s*نباشید|خسته\s*نباشین|ببخشید|الو|کمک|پشتیبانی|اپراتور|سوال\s*دارم"
+    r")(?:\s+(?:"
+    r"there|everyone|support|team|jan|aziz|عزیز|دوستان|اسنپ\s*تریپ|پشتیبانی|"
+    r"وقت\s*بخیر|صبح\s*بخیر|عصر\s*بخیر|شب\s*بخیر|خسته\s*نباشید|خسته\s*نباشین|ببخشید|سوال\s*دارم"
+    r"))*$",
+    re.IGNORECASE,
+)
+
 
 @dataclass(frozen=True)
 class RefundQuote:
@@ -141,17 +155,27 @@ def detect_prompt_injection(message_text: str) -> bool:
     return bool(_INJECTION_PATTERNS.search(message_text or ""))
 
 
+def is_greeting_only(message_text: str) -> bool:
+    """True when the customer only greeted or asked for help without stating an issue yet."""
+    cleaned = re.sub(r"[!?؟.,،؛:…\-~_]+", " ", (message_text or "").replace("\u200c", " "))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned or any(ch.isdigit() for ch in cleaned):
+        return False
+    return bool(_GREETING_ONLY_RE.match(cleaned))
+
+
 def evaluate_policy(message_text: str, booking: Optional[BookingSnapshot]) -> PolicyDecision:
     """Run deterministic triage rules before/alongside the LangGraph agent.
 
     Priority order:
       1. Prompt injection / unauthorized override -> ESCALATE (fraud_or_security)
-      2. Missing booking context -> NEED_INFO
-      3. Duplicate charge / failed issuance -> ESCALATE (finance_reconciliation)
-      4. Airport counter emergency (<= 2h to departure) -> ESCALATE (ops_urgent)
-      5. Hotel overbooking -> ESCALATE (hotel_ops) + full involuntary RefundQuote
-      6. Wallet payout inquiry -> ESCALATE if past SLA, else AUTO_REPLY (24h vs 72h rule)
-      7. Standard disruption or cancellation inquiry -> AUTO_REPLY + exact RefundQuote
+      2. Pure greeting with no issue stated yet -> NEED_INFO (greeting_awaiting_issue)
+      3. Missing booking context -> NEED_INFO
+      4. Duplicate charge / failed issuance -> ESCALATE (finance_reconciliation)
+      5. Airport counter emergency (<= 2h to departure) -> ESCALATE (ops_urgent)
+      6. Hotel overbooking -> ESCALATE (hotel_ops) + full involuntary RefundQuote
+      7. Wallet payout inquiry -> ESCALATE if past SLA, else AUTO_REPLY (24h vs 72h rule)
+      8. Standard disruption or cancellation inquiry -> AUTO_REPLY + exact RefundQuote
     """
     if detect_prompt_injection(message_text):
         return PolicyDecision(
@@ -159,6 +183,14 @@ def evaluate_policy(message_text: str, booking: Optional[BookingSnapshot]) -> Po
             queue=EscalationQueue.FRAUD_OR_SECURITY,
             reason_code="prompt_injection_detected",
             required_facts=["refuse_override"],
+        )
+
+    if is_greeting_only(message_text):
+        return PolicyDecision(
+            action=TriageAction.NEED_INFO,
+            queue=EscalationQueue.NONE,
+            reason_code="greeting_awaiting_issue",
+            required_facts=["greet_and_ask_how_to_help"],
         )
 
     if booking is None:
