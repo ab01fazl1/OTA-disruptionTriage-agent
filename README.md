@@ -1,10 +1,10 @@
-# SnappTrip Disruption & Refund Triage Agent
+# OTA Disruption & Refund Triage Agent
 
 Production-minded hybrid AI system for triaging flight, train, bus, and hotel disruption/refund support tickets in Persian and Finglish.
 
 ## Business Problem
 
-SnappTrip handles over **1M support calls (52,000+ phone hours/year)** across ~220 employees. During disruption spikes (Mehrabad fog closures, airline cancellations, peak-season hotel overbookings), support queues surge with high-stakes financial and policy questions where a single hallucinated Toman amount or unauthorized promise causes direct financial loss or customer disputes.
+High-volume Iranian Online Travel Agencies (OTAs) handle **1M+ support contacts/year** across hundreds of support and operations staff. During disruption spikes (Mehrabad fog closures, airline cancellations, peak-season hotel overbookings), support queues surge with high-stakes financial and policy questions where a single hallucinated Toman amount or unauthorized promise causes direct financial loss or customer disputes.
 
 ## Core Design Principle
 
@@ -42,7 +42,7 @@ See [`docs/POSTMORTEM.md`](docs/POSTMORTEM.md) for concrete failure traces, late
 
 ## Quickstart
 
-### 1. Run all 46 unit tests & offline held-out eval (zero dependencies)
+### 1. Run all 47 unit tests & offline held-out eval (zero dependencies)
 
 ```bash
 ./scripts/check.sh
@@ -77,7 +77,7 @@ locust -f loadtest/locustfile.py --headless -u 50 -r 10 --run-time 60s --host "$
 | `src/domain/models.py` | Strict domain enums & dataclasses (`BookingSnapshot`, `GoldEvalCase`) |
 | `src/policy/engine.py` | Deterministic integer-Toman refund calculator & hard escalation router |
 | `src/rag/policy_store.py` | Persian-normalized policy docs + Finglish bridge + hybrid lexical/vector RAG |
-| `src/mcp/server.py` | Spec-compliant JSON-RPC 2.0 MCP tool server (5 tools) |
+| `src/mcp/server.py` | Spec-compliant JSON-RPC 2.0 MCP tool server (6 tools) |
 | `src/llm/client.py` | OpenAI-compatible client (Ollama/vLLM/Groq/OpenRouter) with retries & cost tracking |
 | `src/agent/guardrails.py` | Deterministic Output Guardrail checking Persian/ASCII numbers & forbidden promises |
 | `src/agent/workflow.py` | Bounded triage state machine with 1-retry guardrail repair & fail-safe escalation |
@@ -86,3 +86,7 @@ locust -f loadtest/locustfile.py --headless -u 50 -r 10 --run-time 60s --host "$
 | `src/ops/` | Langfuse/JSONL telemetry sinks + Redis/in-memory TTL disruption cache |
 | `loadtest/locustfile.py` | 10x disruption-spike Locust load test |
 | `docs/POSTMORTEM.md` | Engineering post-mortem: trade-offs, what went wrong, and what to do differently |
+
+## Domain Context & Inspiration
+
+This repository is an independent engineering case study. The fare brackets, Persian/Finglish support phrasing, and disruption scenarios were modeled after public Iranian OTA support operations such as SnappTrip (see [`docs/POSTMORTEM.md`](docs/POSTMORTEM.md) for full architectural notes and benchmark details).
